@@ -12,7 +12,14 @@ import discord
 
 from bot.context import ChannelContext
 from bot.services.csv_service import parse_csv_preview, preview_to_prompt_block
-from bot.services.openai_service import MermaidResult, SqlResult, generate_mermaid_er, generate_sql_ddl
+from bot.services.openai_service import (
+    InsertsResult,
+    MermaidResult,
+    SqlResult,
+    generate_insert_statements,
+    generate_mermaid_er,
+    generate_sql_ddl,
+)
 
 LOG = logging.getLogger("ai-db-normalizer")
 
@@ -34,11 +41,12 @@ def _truncate(text: str, *, max_len: int) -> str:
     return text[: max_len - 3] + "..."
 
 
-UserIntent = Literal["none", "help", "regenerate_erd", "generate_sql"]
+UserIntent = Literal["none", "help", "regenerate_erd", "generate_sql", "generate_inserts"]
 
 
 _HELP_RE = re.compile(r"\b(help|what can i do|commands|how do i)\b", re.IGNORECASE)
 _SQL_RE = re.compile(r"\b(sql|ddl|create table|tables)\b", re.IGNORECASE)
+_INSERTS_RE = re.compile(r"\b(insert|inserts|sample data|seed data|populate|fake data|demo data|test data)\b", re.IGNORECASE)
 _APPROVE_RE = re.compile(
     r"\b(looks good|approved?|approve|ship it|go ahead|generate|create|make)\b",
     re.IGNORECASE,
@@ -61,12 +69,26 @@ def classify_user_intent(text: str, *, ctx: ChannelContext) -> UserIntent:
     if _SQL_RE.search(t) and ctx.csv_preview and ctx.last_mermaid:
         return "generate_sql"
 
+    # If user asks for data/inserts, require approved SQL.
+    if _INSERTS_RE.search(t) and ctx.last_sql:
+        return "generate_inserts"
+
     # If user just says it looks good/approve, interpret as SQL request
     # only when we have ERD but no SQL yet.
     if ctx.csv_preview and ctx.last_mermaid and not ctx.last_sql and _APPROVE_RE.search(t):
         return "generate_sql"
 
     return "none"
+
+
+def _extract_row_budget(text: str, default: int = 120, *, min_rows: int = 10, max_rows: int = 400) -> int:
+    """Heuristic: pick a safe max-row budget from a message like 'give me 50 rows'."""
+    numbers = [int(n) for n in re.findall(r"\b(\d{1,4})\b", text or "")]
+    if not numbers:
+        return default
+    # Choose the largest mentioned number as the likely row count request.
+    requested = max(numbers)
+    return max(min_rows, min(max_rows, requested))
 
 
 def _mermaid_codeblock_for_discord(mermaid_er: str) -> str:
@@ -185,6 +207,56 @@ async def handle_user_message(
         except Exception:
             LOG.exception("SQL generation failed")
             await message.reply("SQL generation failed (unexpected error).")
+        return
+
+    if intent == "generate_inserts":
+        if not ctx.last_sql:
+            await message.reply("Generate SQL first (reply with `generate SQL`).")
+            return
+
+        max_rows = _extract_row_budget(message.content, default=120)
+        await message.reply(f"Generating INSERT statements (<= {max_rows} total rows)…")
+
+        try:
+            result: InsertsResult = await loop.run_in_executor(
+                None,
+                lambda: generate_insert_statements(
+                    approved_sql_ddl=ctx.last_sql or "",
+                    user_request=message.content,
+                    max_total_rows=max_rows,
+                    model=openai_model,
+                ),
+            )
+
+            inserts_sql = (result.sql_inserts or "").strip()
+            if not inserts_sql:
+                await message.reply("No INSERT statements were produced.")
+                return
+
+            # Safety cap to avoid huge Discord uploads.
+            if len(inserts_sql) > 2_000_000:
+                inserts_sql = inserts_sql[:2_000_000] + "\n"
+                note = "(Truncated to 2,000,000 chars to keep output small.)"
+            else:
+                note = ""
+
+            await message.reply(
+                content=(
+                    "Here is `inserts.sql`. If you need more, say e.g. `more inserts (300 rows)` "
+                    "or specify what you want (countries, years, etc). "
+                    + note
+                ).strip(),
+                file=discord.File(
+                    fp=io.BytesIO((inserts_sql + "\n").encode("utf-8")),
+                    filename="inserts.sql",
+                ),
+            )
+
+        except ValueError as exc:
+            await message.reply(f"INSERT generation failed: {exc}")
+        except Exception:
+            LOG.exception("INSERT generation failed")
+            await message.reply("INSERT generation failed (unexpected error).")
         return
 
 

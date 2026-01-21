@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from bot.context import ChannelContext
-from bot.handlers import classify_user_intent
+from bot.handlers import _extract_row_budget, classify_user_intent
 
 
 def test_intent_help() -> None:
@@ -33,3 +33,17 @@ def test_intent_generate_sql_when_sql_mentioned() -> None:
     ctx.csv_preview = object()  # type: ignore[assignment]
     ctx.last_mermaid = "erDiagram\n A ||--o{ B : rel"
     assert classify_user_intent("generate sql please", ctx=ctx) == "generate_sql"
+
+
+def test_intent_generate_inserts_requires_sql() -> None:
+    ctx = ChannelContext()
+    ctx.csv_preview = object()  # type: ignore[assignment]
+    ctx.last_mermaid = "erDiagram\n A ||--o{ B : rel"
+    ctx.last_sql = "CREATE TABLE x(id INT);"
+    assert classify_user_intent("give me sample data inserts", ctx=ctx) == "generate_inserts"
+
+
+def test_row_budget_defaults_and_extracts_number() -> None:
+    assert _extract_row_budget("give me inserts", default=120) == 120
+    assert _extract_row_budget("give me 50 rows", default=120) == 50
+    assert _extract_row_budget("make 9999 rows", default=120) == 400
