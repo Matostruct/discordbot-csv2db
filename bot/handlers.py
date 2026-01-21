@@ -12,6 +12,10 @@ from bot.services.openai_service import SchemaResult, generate_schema_and_sql
 
 LOG = logging.getLogger("ai-db-normalizer")
 
+_DISCORD_EMBED_FIELD_VALUE_MAX = 1024
+_CODEBLOCK_WRAP_LEN = len("```\n") + len("\n```")
+_CODEBLOCK_INNER_MAX = _DISCORD_EMBED_FIELD_VALUE_MAX - _CODEBLOCK_WRAP_LEN
+
 
 @dataclass(frozen=True)
 class CsvLimits:
@@ -65,17 +69,18 @@ async def handle_csv_upload(
             inline=False,
         )
 
+        preview_inner = _truncate(preview.sample_table, max_len=_CODEBLOCK_INNER_MAX)
         embed.add_field(
             name="Preview",
-            value=f"```\n{_truncate(preview.sample_table, max_len=1700)}\n```",
+            value=f"```\n{preview_inner}\n```",
             inline=False,
         )
 
         await status.edit(content="", embed=embed)
 
     except Exception:
-        LOG.exception("Failed to parse CSV")
-        await status.edit(content="Failed to parse CSV. Please check delimiter/format.")
+        LOG.exception("Failed to process CSV upload")
+        await status.edit(content="Failed to process CSV. Please check delimiter/format.")
         return
 
     # Generate schema right away.
