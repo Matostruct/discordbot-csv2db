@@ -3,14 +3,16 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import re
 from dataclasses import dataclass
+from typing import Literal
 
 import aiohttp
 import discord
 
 from bot.context import ChannelContext
 from bot.services.csv_service import parse_csv_preview, preview_to_prompt_block
-from bot.services.openai_service import MermaidResult, generate_mermaid_er
+from bot.services.openai_service import MermaidResult, SqlResult, generate_mermaid_er, generate_sql_ddl
 
 LOG = logging.getLogger("ai-db-normalizer")
 
@@ -30,6 +32,41 @@ def _truncate(text: str, *, max_len: int) -> str:
     if len(text) <= max_len:
         return text
     return text[: max_len - 3] + "..."
+
+
+UserIntent = Literal["none", "help", "regenerate_erd", "generate_sql"]
+
+
+_HELP_RE = re.compile(r"\b(help|what can i do|commands|how do i)\b", re.IGNORECASE)
+_SQL_RE = re.compile(r"\b(sql|ddl|create table|tables)\b", re.IGNORECASE)
+_APPROVE_RE = re.compile(
+    r"\b(looks good|approved?|approve|ship it|go ahead|generate|create|make)\b",
+    re.IGNORECASE,
+)
+_REGENERATE_RE = re.compile(r"\b(regenerate|redo|revise|change|update|modify|improve)\b", re.IGNORECASE)
+
+
+def classify_user_intent(text: str, *, ctx: ChannelContext) -> UserIntent:
+    t = (text or "").strip()
+    if not t:
+        return "none"
+    if _HELP_RE.search(t):
+        return "help"
+
+    # If user asks to regenerate/change, treat as ERD refinement.
+    if _REGENERATE_RE.search(t):
+        return "regenerate_erd"
+
+    # If user explicitly mentions SQL/DDL, treat as SQL request.
+    if _SQL_RE.search(t) and ctx.csv_preview and ctx.last_mermaid:
+        return "generate_sql"
+
+    # If user just says it looks good/approve, interpret as SQL request
+    # only when we have ERD but no SQL yet.
+    if ctx.csv_preview and ctx.last_mermaid and not ctx.last_sql and _APPROVE_RE.search(t):
+        return "generate_sql"
+
+    return "none"
 
 
 def _mermaid_codeblock_for_discord(mermaid_er: str) -> str:
@@ -55,6 +92,100 @@ async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
     except Exception:
         LOG.info("Mermaid render failed", exc_info=True)
         return None
+
+
+async def handle_user_message(
+    *,
+    message: discord.Message,
+    ctx: ChannelContext,
+    openai_model: str,
+) -> None:
+    intent = classify_user_intent(message.content, ctx=ctx)
+    if intent == "none":
+        return
+
+    if intent == "help":
+        await message.reply(
+            "Upload a CSV first. After I send the ERD you can type e.g. "
+            "`looks good, generate SQL` or `regenerate with better normalization` (no slash commands needed)."
+        )
+        return
+
+    if not ctx.csv_preview:
+        await message.reply("Upload a CSV first in this channel.")
+        return
+
+    prompt_block = preview_to_prompt_block(ctx.csv_preview)
+
+    # OpenAI SDK call is sync; offload to a thread executor.
+    loop = message.guild._state.loop if message.guild else None
+    if loop is None:
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+
+    if intent == "regenerate_erd":
+        await message.reply("Regenerating ERD…")
+        try:
+            result: MermaidResult = await loop.run_in_executor(
+                None,
+                lambda: generate_mermaid_er(
+                    csv_preview_block=prompt_block,
+                    user_requirements=message.content,
+                    model=openai_model,
+                ),
+            )
+            ctx.last_mermaid = result.mermaid_er
+            ctx.last_sql = None
+
+            await message.reply(content=_mermaid_codeblock_for_discord(result.mermaid_er))
+            files: list[discord.File] = [
+                discord.File(fp=io.BytesIO((result.mermaid_er + "\n").encode("utf-8")), filename="schema.mmd")
+            ]
+            png = await _try_render_mermaid_png(result.mermaid_er)
+            if png:
+                files.append(discord.File(fp=io.BytesIO(png), filename="erd.png"))
+            await message.reply(
+                content="Updated ERD. If it looks good, reply with `generate SQL`.",
+                files=files,
+            )
+        except ValueError as exc:
+            await message.reply(f"ERD generation failed: {exc}")
+        except Exception:
+            LOG.exception("ERD regeneration failed")
+            await message.reply("ERD regeneration failed (unexpected error).")
+        return
+
+    if intent == "generate_sql":
+        if not ctx.last_mermaid:
+            await message.reply("I don't have an ERD yet. Upload a CSV first.")
+            return
+
+        await message.reply("Generating SQL DDL…")
+        try:
+            result: SqlResult = await loop.run_in_executor(
+                None,
+                lambda: generate_sql_ddl(
+                    csv_preview_block=prompt_block,
+                    approved_mermaid_er=ctx.last_mermaid or "",
+                    user_requirements=message.content,
+                    model=openai_model,
+                ),
+            )
+            ctx.last_sql = result.sql_ddl
+            await message.reply(
+                content="Here is the SQL DDL:",
+                file=discord.File(
+                    fp=io.BytesIO((result.sql_ddl + "\n").encode("utf-8")),
+                    filename="schema.sql",
+                ),
+            )
+        except ValueError as exc:
+            await message.reply(f"SQL generation failed: {exc}")
+        except Exception:
+            LOG.exception("SQL generation failed")
+            await message.reply("SQL generation failed (unexpected error).")
+        return
 
 
 async def handle_csv_upload(

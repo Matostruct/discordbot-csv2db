@@ -9,7 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.context import ChannelContext
-from bot.handlers import handle_csv_upload
+from bot.handlers import handle_csv_upload, handle_user_message
 from bot.services.csv_service import preview_to_prompt_block
 from bot.services.openai_service import generate_sql_ddl
 
@@ -118,16 +118,20 @@ class ChatCog(commands.Cog):
         if not message.channel.name.startswith("chat-"):
             return
 
-        if not message.attachments:
-            return
-
         ctx = self._contexts.setdefault(message.channel.id, ChannelContext())
-        await handle_csv_upload(
-            message=message,
-            ctx=ctx,
-            csv_preview_rows=getattr(self._settings, "csv_preview_rows", 20),
-            openai_model=getattr(self._settings, "openai_model", "gpt-5.2"),
-        )
+        if message.attachments:
+            await handle_csv_upload(
+                message=message,
+                ctx=ctx,
+                csv_preview_rows=getattr(self._settings, "csv_preview_rows", 20),
+                openai_model=getattr(self._settings, "openai_model", "gpt-5.2"),
+            )
+        else:
+            await handle_user_message(
+                message=message,
+                ctx=ctx,
+                openai_model=getattr(self._settings, "openai_model", "gpt-5.2"),
+            )
 
 
 async def setup(bot: commands.Bot) -> None:
