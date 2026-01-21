@@ -4,6 +4,7 @@ import base64
 import io
 import logging
 import re
+import zlib
 from dataclasses import dataclass
 from typing import Literal
 
@@ -130,9 +131,21 @@ def _mermaid_codeblock_for_discord(mermaid_er: str) -> str:
     return f"{wrapper_prefix}{_truncate(mermaid_er, max_len=max_inner)}{wrapper_suffix}"
 
 
+def _mermaid_ink_encode(mermaid_er: str) -> str:
+    """Encode Mermaid source for mermaid.ink.
+
+    mermaid.ink expects raw DEFLATE-compressed bytes, base64url encoded (no padding).
+    """
+
+    raw = mermaid_er.encode("utf-8")
+    compressor = zlib.compressobj(level=9, wbits=-15)
+    compressed = compressor.compress(raw) + compressor.flush()
+    return base64.urlsafe_b64encode(compressed).decode("ascii").rstrip("=")
+
+
 async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
     # mermaid.ink renders Mermaid diagrams as images. No key required.
-    payload = base64.urlsafe_b64encode(mermaid_er.encode("utf-8")).decode("ascii")
+    payload = _mermaid_ink_encode(mermaid_er)
     url = f"https://mermaid.ink/img/{payload}?type=png"
 
     timeout = aiohttp.ClientTimeout(total=15)
@@ -140,6 +153,7 @@ async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
+                    LOG.info("Mermaid render HTTP %s", resp.status)
                     return None
                 return await resp.read()
     except Exception:
@@ -191,7 +205,6 @@ async def handle_user_message(
             ctx.last_mermaid = result.mermaid_er
             ctx.last_sql = None
 
-            await message.reply(content=_mermaid_codeblock_for_discord(result.mermaid_er))
             png = await _try_render_mermaid_png(result.mermaid_er)
 
             files: list[discord.File] = [
@@ -204,7 +217,11 @@ async def handle_user_message(
                 files.append(discord.File(fp=io.BytesIO(png), filename="erd.png"))
 
             await message.reply(
-                content="Updated ERD. If it looks good, reply with `generate SQL`.",
+                content=(
+                    "Updated ERD. If it looks good, reply with `generate SQL`."
+                    if png
+                    else "Updated ERD (image render failed). Reply with `generate SQL` anyway, or re-upload CSV to retry."
+                ),
                 files=files,
             )
         except ValueError as exc:
@@ -470,9 +487,6 @@ async def handle_csv_upload(
 
         ctx.last_mermaid = result.mermaid_er
 
-        # Send a readable preview (no download needed) + the .mmd and rendered image.
-        await message.reply(content=_mermaid_codeblock_for_discord(result.mermaid_er))
-
         files: list[discord.File] = [
             discord.File(
                 fp=io.BytesIO((result.mermaid_er + "\n").encode("utf-8")),
@@ -485,7 +499,11 @@ async def handle_csv_upload(
             files.append(discord.File(fp=io.BytesIO(png), filename="erd.png"))
 
         await message.reply(
-            content="ERD generated. If it looks good, reply with `generate SQL`.",
+            content=(
+                "ERD generated. If it looks good, reply with `generate SQL`."
+                if png
+                else "ERD generated (image render failed). Reply with `generate SQL` anyway, or re-upload CSV to retry."
+            ),
             files=files,
         )
     except Exception:
