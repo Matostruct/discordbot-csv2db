@@ -15,10 +15,12 @@ from bot.services.csv_service import parse_csv_preview, preview_to_prompt_block
 from bot.services.openai_service import (
     InsertsResult,
     InsertGeneratorScriptResult,
+    CsvToDbLoaderScriptResult,
     MermaidResult,
     SqlResult,
     generate_insert_statements,
     generate_insert_generator_script,
+    generate_csv_to_db_loader_script,
     generate_mermaid_er,
     generate_sql_ddl,
 )
@@ -50,6 +52,7 @@ UserIntent = Literal[
     "generate_sql",
     "generate_inserts",
     "generate_inserts_script",
+    "generate_csv_loader_script",
 ]
 
 
@@ -57,6 +60,8 @@ _HELP_RE = re.compile(r"\b(help|what can i do|commands|how do i)\b", re.IGNORECA
 _SQL_RE = re.compile(r"\b(sql|ddl|create table|tables)\b", re.IGNORECASE)
 _INSERTS_RE = re.compile(r"\b(insert|inserts|sample data|seed data|populate|fake data|demo data|test data)\b", re.IGNORECASE)
 _FULL_DATA_RE = re.compile(r"\b(full data|a lot of data|many rows|big dataset|generator script|script for inserts|generate script|data generator)\b", re.IGNORECASE)
+_ALL_ROWS_RE = re.compile(r"\b(all rows|every row|entire csv|whole csv|full csv|load the csv|from the csv)\b", re.IGNORECASE)
+_DB_RE = re.compile(r"\b(db|database|sqlite)\b", re.IGNORECASE)
 _APPROVE_RE = re.compile(
     r"\b(looks good|approved?|approve|ship it|go ahead|generate|create|make)\b",
     re.IGNORECASE,
@@ -80,6 +85,15 @@ def classify_user_intent(text: str, *, ctx: ChannelContext) -> UserIntent:
         return "generate_sql"
 
     # If user asks for data/inserts, require approved SQL.
+    if ctx.last_sql and ctx.csv_preview and _ALL_ROWS_RE.search(t) and _DB_RE.search(t):
+        return "generate_csv_loader_script"
+
+    if ctx.last_sql and ctx.csv_preview and _ALL_ROWS_RE.search(t) and _INSERTS_RE.search(t):
+        return "generate_csv_loader_script"
+
+    if ctx.last_sql and ctx.csv_preview and _ALL_ROWS_RE.search(t) and _FULL_DATA_RE.search(t):
+        return "generate_csv_loader_script"
+
     if ctx.last_sql and _FULL_DATA_RE.search(t):
         return "generate_inserts_script"
 
@@ -312,6 +326,54 @@ async def handle_user_message(
         except Exception:
             LOG.exception("Generator script generation failed")
             await message.reply("Generator script generation failed (unexpected error).")
+        return
+
+    if intent == "generate_csv_loader_script":
+        if not ctx.last_sql:
+            await message.reply("Generate SQL first (reply with `generate SQL`).")
+            return
+        if not ctx.csv_preview:
+            await message.reply("Upload a CSV first in this channel.")
+            return
+
+        await message.reply(
+            "Generating a CSV→DB loader script (loads ALL rows locally, no token-heavy inserts)…"
+        )
+
+        try:
+            prompt_block = preview_to_prompt_block(ctx.csv_preview)
+            result: CsvToDbLoaderScriptResult = await loop.run_in_executor(
+                None,
+                lambda: generate_csv_to_db_loader_script(
+                    approved_sql_ddl=ctx.last_sql or "",
+                    csv_preview_block=prompt_block,
+                    user_request=message.content,
+                    model=openai_model,
+                ),
+            )
+
+            script = (result.python_script or "").strip()
+            if not script:
+                await message.reply("No loader script was produced.")
+                return
+
+            await message.reply(
+                content=(
+                    "Here is `load_csv_to_db.py`. Run it locally to load ALL CSV rows into a SQLite DB.\n"
+                    "Usage: `python load_csv_to_db.py --csv your.csv --db data.sqlite`\n"
+                    "Then you can inspect/query the DB with any SQLite tool."
+                ),
+                file=discord.File(
+                    fp=io.BytesIO((script + "\n").encode("utf-8")),
+                    filename="load_csv_to_db.py",
+                ),
+            )
+
+        except ValueError as exc:
+            await message.reply(f"Loader script generation failed: {exc}")
+        except Exception:
+            LOG.exception("Loader script generation failed")
+            await message.reply("Loader script generation failed (unexpected error).")
         return
 
 

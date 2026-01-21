@@ -51,6 +51,17 @@ def test_intent_generate_inserts_script_for_full_data() -> None:
     assert classify_user_intent("generate a generator script for full data", ctx=ctx) == "generate_inserts_script"
 
 
+def test_intent_generate_csv_loader_script_for_all_rows() -> None:
+    ctx = ChannelContext()
+    ctx.csv_preview = object()  # type: ignore[assignment]
+    ctx.last_mermaid = "erDiagram\n A ||--o{ B : rel"
+    ctx.last_sql = "CREATE TABLE x(id INT);"
+    assert (
+        classify_user_intent("i want all rows from the csv in the db", ctx=ctx)
+        == "generate_csv_loader_script"
+    )
+
+
 def test_row_budget_defaults_and_extracts_number() -> None:
     assert _extract_row_budget("give me inserts", default=120) == 120
     assert _extract_row_budget("give me 50 rows", default=120) == 50

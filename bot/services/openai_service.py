@@ -39,6 +39,12 @@ class InsertGeneratorScriptResult:
     raw_text: str
 
 
+@dataclass(frozen=True)
+class CsvToDbLoaderScriptResult:
+    python_script: str
+    raw_text: str
+
+
 _CODE_BLOCK_RE_TEMPLATE = r"```{lang}[ \t]*\r?\n(?P<body>[\s\S]*?)\r?\n```"
 
 
@@ -157,6 +163,32 @@ def _build_inserts_generator_prompt(*, sql_ddl: str, user_request: str) -> str:
         "SQL DDL:\n"
         f"```sql\n{sql_ddl}\n```\n\n"
         "User data request:\n"
+        f"{req}\n"
+    )
+
+
+def _build_csv_to_db_loader_prompt(*, sql_ddl: str, csv_preview_block: str, user_request: str) -> str:
+    req = user_request.strip() or "(none)"
+    return (
+        "You write small, robust data ingestion scripts.\n\n"
+        "Task: Write a Python 3 script that loads ALL rows from a given CSV file into a local SQLite database "
+        "that follows the provided SQL DDL (normalized schema).\n\n"
+        "Return EXACTLY ONE code block tagged python and nothing else.\n\n"
+        "Script requirements:\n"
+        "- Stdlib only (no external deps).\n"
+        "- CLI args: --csv <path> (required), --db <path> (default data.sqlite), --seed <int> (default 42).\n"
+        "- Detect delimiter via csv.Sniffer (fallback to comma).\n"
+        "- Handle common encodings: utf-8, utf-8-sig, cp1252, latin-1.\n"
+        "- Create schema by executing the provided DDL in SQLite (skip statements SQLite can't run if needed).\n"
+        "- Populate the normalized tables so that EVERY input CSV row is represented in the DB.\n"
+        "- Respect foreign keys: insert parent rows first, then child rows.\n"
+        "- Deduplicate dimension/lookup rows using in-memory maps so you don't explode table size.\n"
+        "- Be defensive: if mapping is ambiguous, log what was skipped and still load the main fact table.\n\n"
+        "SQL DDL:\n"
+        f"```sql\n{sql_ddl}\n```\n\n"
+        "CSV Preview:\n"
+        f"{csv_preview_block}\n\n"
+        "User request / constraints:\n"
         f"{req}\n"
     )
 
@@ -324,16 +356,53 @@ def generate_insert_generator_script(
     return InsertGeneratorScriptResult(python_script=py, raw_text=raw_text)
 
 
+def generate_csv_to_db_loader_script(
+    *,
+    approved_sql_ddl: str,
+    csv_preview_block: str,
+    user_request: str,
+    model: str | None = None,
+    api_key: str | None = None,
+) -> CsvToDbLoaderScriptResult:
+    """Generate a Python script that loads ALL rows from a CSV into a SQLite DB.
+
+    This avoids token-heavy INSERT output and ensures the DB contains the full dataset.
+    """
+
+    effective_model = (model or os.getenv("OPENAI_MODEL") or "gpt-5.2").strip() or "gpt-5.2"
+    effective_key = (api_key or os.getenv("OPENAI_API_KEY") or "").strip()
+    if not effective_key:
+        raise ValueError("OPENAI_API_KEY is required for loader script generation")
+
+    client = OpenAI(api_key=effective_key)
+    prompt = _build_csv_to_db_loader_prompt(
+        sql_ddl=approved_sql_ddl,
+        csv_preview_block=csv_preview_block,
+        user_request=user_request,
+    )
+
+    resp = client.responses.create(
+        model=effective_model,
+        input=prompt,
+    )
+
+    raw_text = resp.output_text or ""
+    py = extract_code_block(raw_text, lang="python")
+    return CsvToDbLoaderScriptResult(python_script=py, raw_text=raw_text)
+
+
 __all__ = [
     "MermaidResult",
     "SqlResult",
     "InsertsResult",
     "InsertGeneratorScriptResult",
+    "CsvToDbLoaderScriptResult",
     "SchemaResult",
     "extract_code_block",
     "generate_mermaid_er",
     "generate_insert_statements",
     "generate_insert_generator_script",
+    "generate_csv_to_db_loader_script",
     "generate_sql_ddl",
     "generate_schema_and_sql",
 ]
