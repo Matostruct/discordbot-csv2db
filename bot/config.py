@@ -19,7 +19,7 @@ def load_settings() -> Settings:
 
     discord_token = os.getenv("DISCORD_TOKEN", "").strip()
     openai_api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    openai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
+    openai_model = os.getenv("OPENAI_MODEL", "gpt-5.2").strip() or "gpt-5.2"
 
     csv_preview_rows_raw = os.getenv("CSV_PREVIEW_ROWS", "20").strip() or "20"
     try:
