@@ -62,6 +62,7 @@ _INSERTS_RE = re.compile(r"\b(insert|inserts|sample data|seed data|populate|fake
 _FULL_DATA_RE = re.compile(r"\b(full data|a lot of data|many rows|big dataset|generator script|script for inserts|generate script|data generator)\b", re.IGNORECASE)
 _ALL_ROWS_RE = re.compile(r"\b(all rows|every row|entire csv|whole csv|full csv|load the csv|from the csv)\b", re.IGNORECASE)
 _DB_RE = re.compile(r"\b(db|database|sqlite)\b", re.IGNORECASE)
+_GEN_DATA_RE = re.compile(r"\b(generate|give|make|create|produce)\b[\s\S]{0,30}\bdata\b", re.IGNORECASE)
 _APPROVE_RE = re.compile(
     r"\b(looks good|approved?|approve|ship it|go ahead|generate|create|make)\b",
     re.IGNORECASE,
@@ -100,6 +101,10 @@ def classify_user_intent(text: str, *, ctx: ChannelContext) -> UserIntent:
     if _INSERTS_RE.search(t) and ctx.last_sql:
         return "generate_inserts"
 
+    # Generic "generate data" request: default to script-based generation to avoid huge tokens.
+    if ctx.last_sql and _GEN_DATA_RE.search(t):
+        return "generate_inserts_script"
+
     # If user just says it looks good/approve, interpret as SQL request
     # only when we have ERD but no SQL yet.
     if ctx.csv_preview and ctx.last_mermaid and not ctx.last_sql and _APPROVE_RE.search(t):
@@ -127,9 +132,8 @@ def _mermaid_codeblock_for_discord(mermaid_er: str) -> str:
 
 async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
     # mermaid.ink renders Mermaid diagrams as images. No key required.
-    # URL uses URL-safe base64 without padding.
-    payload = base64.urlsafe_b64encode(mermaid_er.encode("utf-8")).decode("ascii").rstrip("=")
-    url = f"https://mermaid.ink/img/{payload}"
+    payload = base64.urlsafe_b64encode(mermaid_er.encode("utf-8")).decode("ascii")
+    url = f"https://mermaid.ink/img/{payload}?type=png"
 
     timeout = aiohttp.ClientTimeout(total=15)
     try:
@@ -160,12 +164,6 @@ async def handle_user_message(
         )
         return
 
-    if not ctx.csv_preview:
-        await message.reply("Upload a CSV first in this channel.")
-        return
-
-    prompt_block = preview_to_prompt_block(ctx.csv_preview)
-
     # OpenAI SDK call is sync; offload to a thread executor.
     loop = message.guild._state.loop if message.guild else None
     if loop is None:
@@ -174,6 +172,12 @@ async def handle_user_message(
         loop = asyncio.get_running_loop()
 
     if intent == "regenerate_erd":
+        if not ctx.csv_preview:
+            await message.reply("Upload a CSV first in this channel.")
+            return
+
+        prompt_block = preview_to_prompt_block(ctx.csv_preview)
+
         await message.reply("Regenerating ERD…")
         try:
             result: MermaidResult = await loop.run_in_executor(
@@ -189,15 +193,20 @@ async def handle_user_message(
 
             await message.reply(content=_mermaid_codeblock_for_discord(result.mermaid_er))
             png = await _try_render_mermaid_png(result.mermaid_er)
+
+            files: list[discord.File] = [
+                discord.File(
+                    fp=io.BytesIO((result.mermaid_er + "\n").encode("utf-8")),
+                    filename="schema.mmd",
+                )
+            ]
             if png:
-                await message.reply(
-                    content="ERD generated. If it looks good, reply with `generate SQL`.",
-                    file=discord.File(fp=io.BytesIO(png), filename="erd.png"),
-                )
-            else:
-                await message.reply(
-                    content="ERD generated. If it looks good, reply with `generate SQL`."
-                )
+                files.append(discord.File(fp=io.BytesIO(png), filename="erd.png"))
+
+            await message.reply(
+                content="Updated ERD. If it looks good, reply with `generate SQL`.",
+                files=files,
+            )
         except ValueError as exc:
             await message.reply(f"ERD generation failed: {exc}")
         except Exception:
@@ -206,9 +215,14 @@ async def handle_user_message(
         return
 
     if intent == "generate_sql":
+        if not ctx.csv_preview:
+            await message.reply("Upload a CSV first in this channel.")
+            return
         if not ctx.last_mermaid:
             await message.reply("I don't have an ERD yet. Upload a CSV first.")
             return
+
+        prompt_block = preview_to_prompt_block(ctx.csv_preview)
 
         await message.reply("Generating SQL DDL…")
         try:
@@ -333,7 +347,7 @@ async def handle_user_message(
             await message.reply("Generate SQL first (reply with `generate SQL`).")
             return
         if not ctx.csv_preview:
-            await message.reply("Upload a CSV first in this channel.")
+            await message.reply("Upload the CSV again in this channel so I can infer the mapping.")
             return
 
         await message.reply(
@@ -456,23 +470,24 @@ async def handle_csv_upload(
 
         ctx.last_mermaid = result.mermaid_er
 
-        # Send a readable preview (no download needed) + the .mmd file.
+        # Send a readable preview (no download needed) + the .mmd and rendered image.
         await message.reply(content=_mermaid_codeblock_for_discord(result.mermaid_er))
 
-        mermaid_bytes = io.BytesIO((result.mermaid_er + "\n").encode("utf-8"))
-        files: list[discord.File] = [discord.File(fp=mermaid_bytes, filename="schema.mmd")]
+        files: list[discord.File] = [
+            discord.File(
+                fp=io.BytesIO((result.mermaid_er + "\n").encode("utf-8")),
+                filename="schema.mmd",
+            )
+        ]
 
         png = await _try_render_mermaid_png(result.mermaid_er)
-        png = await _try_render_mermaid_png(result.mermaid_er)
         if png:
-            await message.reply(
-                content="ERD generated. If it looks good, reply with `generate SQL`.",
-                file=discord.File(fp=io.BytesIO(png), filename="erd.png"),
-            )
-        else:
-            await message.reply(
-                content="ERD generated. If it looks good, reply with `generate SQL`."
-            )
+            files.append(discord.File(fp=io.BytesIO(png), filename="erd.png"))
+
+        await message.reply(
+            content="ERD generated. If it looks good, reply with `generate SQL`.",
+            files=files,
+        )
     except Exception:
         LOG.exception("Schema generation failed")
         await message.reply("Schema generation failed (unexpected error).")
