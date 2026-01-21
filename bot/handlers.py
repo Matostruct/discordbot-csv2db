@@ -139,16 +139,16 @@ async def handle_user_message(
             ctx.last_sql = None
 
             await message.reply(content=_mermaid_codeblock_for_discord(result.mermaid_er))
-            files: list[discord.File] = [
-                discord.File(fp=io.BytesIO((result.mermaid_er + "\n").encode("utf-8")), filename="schema.mmd")
-            ]
             png = await _try_render_mermaid_png(result.mermaid_er)
             if png:
-                files.append(discord.File(fp=io.BytesIO(png), filename="erd.png"))
-            await message.reply(
-                content="Updated ERD. If it looks good, reply with `generate SQL`.",
-                files=files,
-            )
+                await message.reply(
+                    content="ERD generated. If it looks good, reply with `generate SQL`.",
+                    file=discord.File(fp=io.BytesIO(png), filename="erd.png"),
+                )
+            else:
+                await message.reply(
+                    content="ERD generated. If it looks good, reply with `generate SQL`."
+                )
         except ValueError as exc:
             await message.reply(f"ERD generation failed: {exc}")
         except Exception:
@@ -274,17 +274,16 @@ async def handle_csv_upload(
         files: list[discord.File] = [discord.File(fp=mermaid_bytes, filename="schema.mmd")]
 
         png = await _try_render_mermaid_png(result.mermaid_er)
+        png = await _try_render_mermaid_png(result.mermaid_er)
         if png:
-            files.append(discord.File(fp=io.BytesIO(png), filename="erd.png"))
-
-        await message.reply(
-            content="ERD generated. If it looks good, run `/gensql` to generate SQL.",
-            files=files,
-        )
-
-    except ValueError as exc:
-        # includes missing OPENAI_API_KEY or missing code blocks
-        await message.reply(f"Schema generation failed: {exc}")
+            await message.reply(
+                content="ERD generated. If it looks good, reply with `generate SQL`.",
+                file=discord.File(fp=io.BytesIO(png), filename="erd.png"),
+            )
+        else:
+            await message.reply(
+                content="ERD generated. If it looks good, reply with `generate SQL`."
+            )
     except Exception:
         LOG.exception("Schema generation failed")
         await message.reply("Schema generation failed (unexpected error).")
