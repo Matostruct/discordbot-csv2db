@@ -1,20 +1,24 @@
 from __future__ import annotations
 
+import base64
 import io
 import logging
 from dataclasses import dataclass
 
+import aiohttp
 import discord
 
 from bot.context import ChannelContext
 from bot.services.csv_service import parse_csv_preview, preview_to_prompt_block
-from bot.services.openai_service import SchemaResult, generate_schema_and_sql
+from bot.services.openai_service import MermaidResult, generate_mermaid_er
 
 LOG = logging.getLogger("ai-db-normalizer")
 
 _DISCORD_EMBED_FIELD_VALUE_MAX = 1024
 _CODEBLOCK_WRAP_LEN = len("```\n") + len("\n```")
 _CODEBLOCK_INNER_MAX = _DISCORD_EMBED_FIELD_VALUE_MAX - _CODEBLOCK_WRAP_LEN
+
+_DISCORD_MESSAGE_MAX = 2000
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,31 @@ def _truncate(text: str, *, max_len: int) -> str:
     if len(text) <= max_len:
         return text
     return text[: max_len - 3] + "..."
+
+
+def _mermaid_codeblock_for_discord(mermaid_er: str) -> str:
+    wrapper_prefix = "```mermaid\n"
+    wrapper_suffix = "\n```"
+    max_inner = _DISCORD_MESSAGE_MAX - len(wrapper_prefix) - len(wrapper_suffix)
+    return f"{wrapper_prefix}{_truncate(mermaid_er, max_len=max_inner)}{wrapper_suffix}"
+
+
+async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
+    # mermaid.ink renders Mermaid diagrams as images. No key required.
+    # URL uses URL-safe base64 without padding.
+    payload = base64.urlsafe_b64encode(mermaid_er.encode("utf-8")).decode("ascii").rstrip("=")
+    url = f"https://mermaid.ink/img/{payload}"
+
+    timeout = aiohttp.ClientTimeout(total=15)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return None
+                return await resp.read()
+    except Exception:
+        LOG.info("Mermaid render failed", exc_info=True)
+        return None
 
 
 async def handle_csv_upload(
@@ -83,8 +112,8 @@ async def handle_csv_upload(
         await status.edit(content="Failed to process CSV. Please check delimiter/format.")
         return
 
-    # Generate schema right away.
-    await message.reply("Generating schema + SQL…")
+    # Generate ERD first. SQL is generated only on explicit request.
+    await message.reply("Generating ER diagram (ERD)…")
 
     try:
         prompt_block = preview_to_prompt_block(ctx.csv_preview)
@@ -96,9 +125,9 @@ async def handle_csv_upload(
 
             loop = asyncio.get_running_loop()
 
-        result: SchemaResult = await loop.run_in_executor(
+        result: MermaidResult = await loop.run_in_executor(
             None,
-            lambda: generate_schema_and_sql(
+            lambda: generate_mermaid_er(
                 csv_preview_block=prompt_block,
                 user_requirements="Generate a good normalized schema.",
                 model=openai_model,
@@ -106,17 +135,21 @@ async def handle_csv_upload(
         )
 
         ctx.last_mermaid = result.mermaid_er
-        ctx.last_sql = result.sql_ddl
+
+        # Send a readable preview (no download needed) + the .mmd file.
+        await message.reply(content=_mermaid_codeblock_for_discord(result.mermaid_er))
 
         mermaid_bytes = io.BytesIO((result.mermaid_er + "\n").encode("utf-8"))
-        sql_bytes = io.BytesIO((result.sql_ddl + "\n").encode("utf-8"))
+        files: list[discord.File] = [discord.File(fp=mermaid_bytes, filename="schema.mmd")]
 
-        files = [
-            discord.File(fp=mermaid_bytes, filename="schema.mmd"),
-            discord.File(fp=sql_bytes, filename="schema.sql"),
-        ]
+        png = await _try_render_mermaid_png(result.mermaid_er)
+        if png:
+            files.append(discord.File(fp=io.BytesIO(png), filename="erd.png"))
 
-        await message.reply(content="Here are the generated files:", files=files)
+        await message.reply(
+            content="ERD generated. If it looks good, run `/gensql` to generate SQL.",
+            files=files,
+        )
 
     except ValueError as exc:
         # includes missing OPENAI_API_KEY or missing code blocks
