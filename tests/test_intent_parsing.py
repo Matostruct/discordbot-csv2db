@@ -43,6 +43,14 @@ def test_intent_generate_inserts_requires_sql() -> None:
     assert classify_user_intent("give me sample data inserts", ctx=ctx) == "generate_inserts"
 
 
+def test_intent_generate_inserts_script_for_full_data() -> None:
+    ctx = ChannelContext()
+    ctx.csv_preview = object()  # type: ignore[assignment]
+    ctx.last_mermaid = "erDiagram\n A ||--o{ B : rel"
+    ctx.last_sql = "CREATE TABLE x(id INT);"
+    assert classify_user_intent("generate a generator script for full data", ctx=ctx) == "generate_inserts_script"
+
+
 def test_row_budget_defaults_and_extracts_number() -> None:
     assert _extract_row_budget("give me inserts", default=120) == 120
     assert _extract_row_budget("give me 50 rows", default=120) == 50

@@ -14,9 +14,11 @@ from bot.context import ChannelContext
 from bot.services.csv_service import parse_csv_preview, preview_to_prompt_block
 from bot.services.openai_service import (
     InsertsResult,
+    InsertGeneratorScriptResult,
     MermaidResult,
     SqlResult,
     generate_insert_statements,
+    generate_insert_generator_script,
     generate_mermaid_er,
     generate_sql_ddl,
 )
@@ -41,12 +43,20 @@ def _truncate(text: str, *, max_len: int) -> str:
     return text[: max_len - 3] + "..."
 
 
-UserIntent = Literal["none", "help", "regenerate_erd", "generate_sql", "generate_inserts"]
+UserIntent = Literal[
+    "none",
+    "help",
+    "regenerate_erd",
+    "generate_sql",
+    "generate_inserts",
+    "generate_inserts_script",
+]
 
 
 _HELP_RE = re.compile(r"\b(help|what can i do|commands|how do i)\b", re.IGNORECASE)
 _SQL_RE = re.compile(r"\b(sql|ddl|create table|tables)\b", re.IGNORECASE)
 _INSERTS_RE = re.compile(r"\b(insert|inserts|sample data|seed data|populate|fake data|demo data|test data)\b", re.IGNORECASE)
+_FULL_DATA_RE = re.compile(r"\b(full data|a lot of data|many rows|big dataset|generator script|script for inserts|generate script|data generator)\b", re.IGNORECASE)
 _APPROVE_RE = re.compile(
     r"\b(looks good|approved?|approve|ship it|go ahead|generate|create|make)\b",
     re.IGNORECASE,
@@ -70,6 +80,9 @@ def classify_user_intent(text: str, *, ctx: ChannelContext) -> UserIntent:
         return "generate_sql"
 
     # If user asks for data/inserts, require approved SQL.
+    if ctx.last_sql and _FULL_DATA_RE.search(t):
+        return "generate_inserts_script"
+
     if _INSERTS_RE.search(t) and ctx.last_sql:
         return "generate_inserts"
 
@@ -257,6 +270,48 @@ async def handle_user_message(
         except Exception:
             LOG.exception("INSERT generation failed")
             await message.reply("INSERT generation failed (unexpected error).")
+        return
+
+    if intent == "generate_inserts_script":
+        if not ctx.last_sql:
+            await message.reply("Generate SQL first (reply with `generate SQL`).")
+            return
+
+        await message.reply(
+            "Generating a local generator script (this avoids huge token-heavy INSERT output)…"
+        )
+
+        try:
+            result: InsertGeneratorScriptResult = await loop.run_in_executor(
+                None,
+                lambda: generate_insert_generator_script(
+                    approved_sql_ddl=ctx.last_sql or "",
+                    user_request=message.content,
+                    model=openai_model,
+                ),
+            )
+
+            script = (result.python_script or "").strip()
+            if not script:
+                await message.reply("No generator script was produced.")
+                return
+
+            await message.reply(
+                content=(
+                    "Here is `generate_inserts.py`. Run it locally to create `inserts.sql` without spending OpenAI output tokens.\n"
+                    "Typical usage: `python generate_inserts.py --out inserts.sql --seed 42 --rows 50000`\n"
+                    "(Adjust `--rows` / `--scale` based on what you consider 'full'.)"
+                ),
+                file=discord.File(
+                    fp=io.BytesIO((script + "\n").encode("utf-8")),
+                    filename="generate_inserts.py",
+                ),
+            )
+        except ValueError as exc:
+            await message.reply(f"Generator script generation failed: {exc}")
+        except Exception:
+            LOG.exception("Generator script generation failed")
+            await message.reply("Generator script generation failed (unexpected error).")
         return
 
 

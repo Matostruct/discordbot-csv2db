@@ -33,6 +33,12 @@ class InsertsResult:
     raw_text: str
 
 
+@dataclass(frozen=True)
+class InsertGeneratorScriptResult:
+    python_script: str
+    raw_text: str
+
+
 _CODE_BLOCK_RE_TEMPLATE = r"```{lang}[ \t]*\r?\n(?P<body>[\s\S]*?)\r?\n```"
 
 
@@ -126,6 +132,29 @@ def _build_inserts_prompt(
         "- Use realistic values and keep strings short.\n"
         "- Do not include comments.\n\n"
         "Schema (SQL DDL):\n"
+        f"```sql\n{sql_ddl}\n```\n\n"
+        "User data request:\n"
+        f"{req}\n"
+    )
+
+
+def _build_inserts_generator_prompt(*, sql_ddl: str, user_request: str) -> str:
+    req = user_request.strip() or "(none)"
+    return (
+        "You write small, practical developer utilities.\n\n"
+        "Task: Write a Python 3 script that generates a large inserts.sql file locally "
+        "based on the provided SQL DDL and the user's data request.\n\n"
+        "Return EXACTLY ONE code block tagged python and nothing else.\n\n"
+        "Requirements for the script:\n"
+        "- Must write an output file named inserts.sql by default (configurable via CLI arg --out).\n"
+        "- Must generate ONLY INSERT statements (no CREATE/DROP/ALTER).\n"
+        "- Must be deterministic with a --seed argument (default 42).\n"
+        "- Must support scaling via --rows or --scale arguments (reasonable defaults).\n"
+        "- Must respect foreign keys: generate parent rows first, then child rows.\n"
+        "- Must prefer multi-row INSERTs to reduce file size and speed up inserts.\n"
+        "- Keep strings short and realistic.\n"
+        "- If you use external libraries (e.g., faker), handle missing imports by printing a clear message.\n\n"
+        "SQL DDL:\n"
         f"```sql\n{sql_ddl}\n```\n\n"
         "User data request:\n"
         f"{req}\n"
@@ -265,14 +294,46 @@ def generate_insert_statements(
     return InsertsResult(sql_inserts=inserts, raw_text=raw_text)
 
 
+def generate_insert_generator_script(
+    *,
+    approved_sql_ddl: str,
+    user_request: str,
+    model: str | None = None,
+    api_key: str | None = None,
+) -> InsertGeneratorScriptResult:
+    """Generate a Python script that produces inserts.sql locally.
+
+    This avoids huge token-heavy INSERT outputs from the model.
+    """
+
+    effective_model = (model or os.getenv("OPENAI_MODEL") or "gpt-5.2").strip() or "gpt-5.2"
+    effective_key = (api_key or os.getenv("OPENAI_API_KEY") or "").strip()
+    if not effective_key:
+        raise ValueError("OPENAI_API_KEY is required for generator script generation")
+
+    client = OpenAI(api_key=effective_key)
+    prompt = _build_inserts_generator_prompt(sql_ddl=approved_sql_ddl, user_request=user_request)
+
+    resp = client.responses.create(
+        model=effective_model,
+        input=prompt,
+    )
+
+    raw_text = resp.output_text or ""
+    py = extract_code_block(raw_text, lang="python")
+    return InsertGeneratorScriptResult(python_script=py, raw_text=raw_text)
+
+
 __all__ = [
     "MermaidResult",
     "SqlResult",
     "InsertsResult",
+    "InsertGeneratorScriptResult",
     "SchemaResult",
     "extract_code_block",
     "generate_mermaid_er",
     "generate_insert_statements",
+    "generate_insert_generator_script",
     "generate_sql_ddl",
     "generate_schema_and_sql",
 ]
