@@ -5,12 +5,18 @@ import logging
 import discord
 from discord.ext import commands
 
-from bot.config import load_settings
+from bot.config import Settings, load_settings
 
 LOG = logging.getLogger("ai-db-normalizer")
 
 
 class NormalizerBot(commands.Bot):
+    settings: Settings
+
+    def __init__(self, *, settings: Settings, **kwargs):
+        super().__init__(**kwargs)
+        self.settings = settings
+
     async def setup_hook(self) -> None:
         await self.load_extension("bot.cogs.chat")
 
@@ -30,7 +36,7 @@ def main() -> None:
     intents.message_content = True
     intents.guilds = True
 
-    bot = NormalizerBot(command_prefix="/", intents=intents)
+    bot = NormalizerBot(command_prefix="/", intents=intents, settings=settings)
 
     @bot.event
     async def on_ready() -> None:
