@@ -21,6 +21,12 @@ dist/
 # Generated outputs
 *.sql
 
+# Local databases
+*.sqlite
+*.sqlite3
+*.db
+*.csv
+
 # IDE
 .vscode/
 .idea/
@@ -31,4 +37,3 @@ Desktop.ini
 
 # Local helpers
 inserter.py
-

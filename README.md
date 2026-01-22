@@ -1,5 +1,9 @@
 # AI DB Normalizer (Discord Bot)
 
+> CI: Replace `<owner>/<repo>` below with your GitHub repo path.
+
+![CI](https://github.com/<owner>/<repo>/actions/workflows/ci.yml/badge.svg)
+
 Upload a `.csv` in a session channel and the bot returns:
 - `schema.mmd` (Mermaid ER diagram)
 - `schema.sql` (SQL DDL)
@@ -73,6 +77,33 @@ From an activated `.venv`:
 ```powershell
 python -m bot.main
 ```
+
+## Docker
+
+### Build & run
+
+```powershell
+docker build -t ai-db-normalizer:local .
+docker run --rm \
+   -e DISCORD_TOKEN="$env:DISCORD_TOKEN" \
+   -e OPENAI_API_KEY="$env:OPENAI_API_KEY" \
+   -e OPENAI_MODEL="$env:OPENAI_MODEL" \
+   ai-db-normalizer:local
+```
+
+### Docker Compose
+
+```powershell
+docker compose up --build
+```
+
+This uses `docker-compose.yml` and reads env vars from your shell (or a local `.env`).
+
+## CI/CD (GitHub Actions)
+
+- [CI workflow](.github/workflows/ci.yml) runs `black`, `flake8`, `bandit`, `pytest` on PRs and pushes to `main`.
+- [Docker publish workflow](.github/workflows/docker-publish.yml) builds and publishes an image to GHCR on push to `main`.
+- Runtime secrets are not needed for CI, but to actually run the bot you must provide `DISCORD_TOKEN` and `OPENAI_API_KEY`.
 
 ## Commands
 
