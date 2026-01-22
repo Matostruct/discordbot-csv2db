@@ -70,6 +70,22 @@ def test_intent_generate_data_defaults_to_script() -> None:
     assert classify_user_intent("generate data", ctx=ctx) == "generate_inserts_script"
 
 
+def test_intent_generate_all_inserts() -> None:
+    ctx = ChannelContext()
+    ctx.csv_preview = object()  # type: ignore[assignment]
+    ctx.last_mermaid = "erDiagram\n A ||--o{ B : rel"
+    ctx.last_sql = "CREATE TABLE x(id INT);"
+    assert classify_user_intent("generate all inserts", ctx=ctx) == "generate_all_inserts"
+
+
+def test_intent_generate_all_inserts_tolerates_typos() -> None:
+    ctx = ChannelContext()
+    ctx.csv_preview = object()  # type: ignore[assignment]
+    ctx.last_mermaid = "erDiagram\n A ||--o{ B : rel"
+    ctx.last_sql = "CREATE TABLE x(id INT);"
+    assert classify_user_intent("generate all insert states", ctx=ctx) == "generate_all_inserts"
+
+
 def test_row_budget_defaults_and_extracts_number() -> None:
     assert _extract_row_budget("give me inserts", default=120) == 120
     assert _extract_row_budget("give me 50 rows", default=120) == 50

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
 import re
 import zlib
@@ -13,6 +14,8 @@ import discord
 
 from bot.context import ChannelContext
 from bot.services.csv_service import parse_csv_preview, preview_to_prompt_block
+from bot.services.image_service import force_white_background_png
+from bot.services.insert_from_csv_service import generate_all_inserts_from_csv
 from bot.services.openai_service import (
     InsertsResult,
     InsertGeneratorScriptResult,
@@ -54,6 +57,7 @@ UserIntent = Literal[
     "generate_inserts",
     "generate_inserts_script",
     "generate_csv_loader_script",
+    "generate_all_inserts",
 ]
 
 
@@ -64,6 +68,10 @@ _FULL_DATA_RE = re.compile(r"\b(full data|a lot of data|many rows|big dataset|ge
 _ALL_ROWS_RE = re.compile(r"\b(all rows|every row|entire csv|whole csv|full csv|load the csv|from the csv)\b", re.IGNORECASE)
 _DB_RE = re.compile(r"\b(db|database|sqlite)\b", re.IGNORECASE)
 _GEN_DATA_RE = re.compile(r"\b(generate|give|make|create|produce)\b[\s\S]{0,30}\bdata\b", re.IGNORECASE)
+_ALL_INSERTS_RE = re.compile(
+    r"\b(all|full|entire|every)\b[\s\S]{0,40}\b(insert(?:s)?|insert\s+statements?|insert\s+states?)\b",
+    re.IGNORECASE,
+)
 _APPROVE_RE = re.compile(
     r"\b(looks good|approved?|approve|ship it|go ahead|generate|create|make)\b",
     re.IGNORECASE,
@@ -85,6 +93,11 @@ def classify_user_intent(text: str, *, ctx: ChannelContext) -> UserIntent:
     # If user explicitly mentions SQL/DDL, treat as SQL request.
     if _SQL_RE.search(t) and ctx.csv_preview and ctx.last_mermaid:
         return "generate_sql"
+
+    # Full inserts: generate locally from the uploaded CSV (no model output tokens).
+    # Don't require csv_bytes here because the bot might have restarted; handler will ask for re-upload.
+    if ctx.last_sql and (_ALL_INSERTS_RE.search(t) or ("all" in t.lower() and "insert" in t.lower())):
+        return "generate_all_inserts"
 
     # If user asks for data/inserts, require approved SQL.
     if ctx.last_sql and ctx.csv_preview and _ALL_ROWS_RE.search(t) and _DB_RE.search(t):
@@ -137,27 +150,187 @@ def _mermaid_ink_encode(mermaid_er: str) -> str:
     mermaid.ink expects raw DEFLATE-compressed bytes, base64url encoded (no padding).
     """
 
-    raw = mermaid_er.encode("utf-8")
+    payload_obj = {"code": mermaid_er, "mermaid": {"theme": "default"}}
+    raw = json.dumps(payload_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     compressor = zlib.compressobj(level=9, wbits=-15)
     compressed = compressor.compress(raw) + compressor.flush()
     return base64.urlsafe_b64encode(compressed).decode("ascii").rstrip("=")
 
 
-async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
-    # mermaid.ink renders Mermaid diagrams as images. No key required.
-    payload = _mermaid_ink_encode(mermaid_er)
-    url = f"https://mermaid.ink/img/{payload}?type=png"
+def _sanitize_mermaid_er_for_rendering(mermaid_er: str) -> tuple[str, list[str]]:
+    """Best-effort cleanup of Mermaid ER output for strict renderers.
 
-    timeout = aiohttp.ClientTimeout(total=15)
+    The LLM sometimes emits invalid ER attribute lines (PK/FK before type, both PK+FK,
+    unclosed quotes, or composite-key descriptions inside quotes). This sanitizer aims
+    to make the diagram parseable so we can reliably render an image.
+
+    Returns (sanitized_text, applied_fixes).
+    """
+
+    fixes: list[str] = []
+    lines_in = (mermaid_er or "").replace("\t", "    ").splitlines()
+    lines_out: list[str] = []
+
+    def _strip_unclosed_quote(s: str) -> str:
+        if '"' not in s:
+            return s
+        # Mermaid ER supports quoted comments, but renderers choke on unclosed / multiline quotes.
+        first = s.find('"')
+        last = s.rfind('"')
+        if first == last:
+            fixes.append("dropped unclosed quote tail")
+            return s[:first].rstrip()
+        # Quotes exist; still avoid commas/newlines in quoted comments.
+        quoted = s[first + 1 : last]
+        if "," in quoted or "\n" in quoted or "\r" in quoted:
+            fixes.append("removed problematic quoted comment")
+            return (s[:first].rstrip() + " " + s[last + 1 :].lstrip()).rstrip()
+        return s
+
+    def _fix_attribute_line(line: str) -> str:
+        # Only try on likely attribute lines (indented, not relationships, not braces-only).
+        if not line.startswith(" "):
+            return line
+        stripped = line.strip()
+        if not stripped or stripped in ("{", "}"):
+            return line
+        if "--" in stripped or "||" in stripped or "o{" in stripped or "}" in stripped or "{" in stripped:
+            return line
+
+        original = line
+        line = _strip_unclosed_quote(line)
+        tokens = line.strip().split()
+        if len(tokens) < 2:
+            return line
+
+        col = tokens[0]
+        rest = tokens[1:]
+
+        keys = [t.upper() for t in rest if t.upper() in ("PK", "FK")]
+        non_keys = [t for t in rest if t.upper() not in ("PK", "FK")]
+        if not non_keys:
+            # If we lost the type somehow, leave as-is.
+            return line
+        col_type = non_keys[0]
+
+        # If the model put PK/FK before the type (e.g., "id FK string"), normalize.
+        if rest and rest[0].upper() in ("PK", "FK"):
+            fixes.append("moved PK/FK after type")
+
+        # Mermaid ER doesn't accept both PK and FK on the same attribute.
+        key_suffix = ""
+        if "PK" in keys and "FK" in keys:
+            # Heuristic: keep FK for *_id columns, otherwise keep PK.
+            keep = "FK" if col.lower().endswith("_id") else "PK"
+            fixes.append(f"dropped {('PK' if keep=='FK' else 'FK')} to avoid PK+FK")
+            key_suffix = f" {keep}"
+        elif "PK" in keys:
+            key_suffix = " PK"
+        elif "FK" in keys:
+            key_suffix = " FK"
+
+        fixed = (" " * (len(original) - len(original.lstrip(" "))) + f"{col} {col_type}{key_suffix}").rstrip()
+        if fixed != original.rstrip():
+            fixes.append("normalized attribute line")
+        return fixed
+
+    for line in lines_in:
+        out = _fix_attribute_line(line)
+        lines_out.append(out)
+
+    sanitized = "\n".join(lines_out).strip() + "\n"
+    original_norm = (mermaid_er or "").strip() + "\n"
+    if sanitized != original_norm:
+        fixes.insert(0, "sanitized mermaid for rendering")
+    return sanitized, fixes
+
+
+async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
+    def _looks_like_png(data: bytes) -> bool:
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+
+    async def _log_failed_response(*, provider: str, resp: aiohttp.ClientResponse) -> None:
+        content_type = resp.headers.get("content-type", "")
+        body_preview = ""
+        try:
+            # Error responses are usually short; keep logs bounded.
+            text = await resp.text(errors="replace")
+            body_preview = (text or "").replace("\r", "")[:600]
+        except Exception:
+            body_preview = "<failed to read response body>"
+
+        LOG.info(
+            "%s render HTTP %s content-type=%r body=%r",
+            provider,
+            resp.status,
+            content_type,
+            body_preview,
+        )
+
+    # Retry with a sanitized diagram if the original fails to parse.
+    candidates: list[tuple[str, str]] = [(mermaid_er, "original")]
+    sanitized, fixes = _sanitize_mermaid_er_for_rendering(mermaid_er)
+    if sanitized.strip() and sanitized != (mermaid_er.strip() + "\n"):
+        candidates.append((sanitized, "sanitized"))
+        LOG.info("Mermaid sanitize fixes=%s", sorted(set(fixes))[:12])
+
+    timeout = aiohttp.ClientTimeout(total=25)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url) as resp:
-                if resp.status != 200:
-                    LOG.info("Mermaid render HTTP %s", resp.status)
-                    return None
-                return await resp.read()
+            # Discord is almost always dark-mode; render with an explicit white background for readability.
+            # Use hex here (more reliable than named colors across proxies/parsers).
+            bg_color = "FFFFFF"
+
+            for candidate_er, label in candidates:
+                # 1) Try mermaid.ink (GET with deflate+base64url payload)
+                payload = _mermaid_ink_encode(candidate_er)
+                url = f"https://mermaid.ink/img/{payload}?type=png&theme=default&bgColor={bg_color}"
+
+                try:
+                    async with session.get(url) as resp:
+                        if resp.status == 200:
+                            data = await resp.read()
+                            if _looks_like_png(data):
+                                if label != "original":
+                                    LOG.info("Rendered via mermaid.ink using %s diagram", label)
+                                return force_white_background_png(data)
+                            LOG.info(
+                                "mermaid.ink returned 200 but not a PNG (len=%s, content-type=%r, label=%s)",
+                                len(data),
+                                resp.headers.get("content-type", ""),
+                                label,
+                            )
+                        else:
+                            await _log_failed_response(provider=f"mermaid.ink[{label}]", resp=resp)
+                except Exception:
+                    LOG.info("mermaid.ink render failed (%s)", label, exc_info=True)
+
+                # 2) Fallback to Kroki (POST raw Mermaid; avoids URL/encoding pitfalls)
+                # Kroki doesn't document background params prominently; this is a best-effort hint.
+                kroki_url = "https://kroki.io/mermaid/png?background=white"
+                headers = {"Content-Type": "text/plain; charset=utf-8"}
+                try:
+                    async with session.post(kroki_url, data=candidate_er.encode("utf-8"), headers=headers) as resp:
+                        if resp.status == 200:
+                            data = await resp.read()
+                            if _looks_like_png(data):
+                                if label != "original":
+                                    LOG.info("Rendered via kroki using %s diagram", label)
+                                return force_white_background_png(data)
+                            LOG.info(
+                                "kroki returned 200 but not a PNG (len=%s, content-type=%r, label=%s)",
+                                len(data),
+                                resp.headers.get("content-type", ""),
+                                label,
+                            )
+                        else:
+                            await _log_failed_response(provider=f"kroki[{label}]", resp=resp)
+                except Exception:
+                    LOG.info("kroki render failed (%s)", label, exc_info=True)
+
+        return None
     except Exception:
-        LOG.info("Mermaid render failed", exc_info=True)
+        LOG.info("Mermaid render failed (session)", exc_info=True)
         return None
 
 
@@ -194,7 +367,7 @@ async def handle_user_message(
 
         await message.reply("Regenerating ERD…")
         try:
-            result: MermaidResult = await loop.run_in_executor(
+            erd_result: MermaidResult = await loop.run_in_executor(
                 None,
                 lambda: generate_mermaid_er(
                     csv_preview_block=prompt_block,
@@ -202,14 +375,14 @@ async def handle_user_message(
                     model=openai_model,
                 ),
             )
-            ctx.last_mermaid = result.mermaid_er
+            ctx.last_mermaid = erd_result.mermaid_er
             ctx.last_sql = None
 
-            png = await _try_render_mermaid_png(result.mermaid_er)
+            png = await _try_render_mermaid_png(erd_result.mermaid_er)
 
             files: list[discord.File] = [
                 discord.File(
-                    fp=io.BytesIO((result.mermaid_er + "\n").encode("utf-8")),
+                    fp=io.BytesIO((erd_result.mermaid_er + "\n").encode("utf-8")),
                     filename="schema.mmd",
                 )
             ]
@@ -243,7 +416,7 @@ async def handle_user_message(
 
         await message.reply("Generating SQL DDL…")
         try:
-            result: SqlResult = await loop.run_in_executor(
+            sql_result: SqlResult = await loop.run_in_executor(
                 None,
                 lambda: generate_sql_ddl(
                     csv_preview_block=prompt_block,
@@ -252,11 +425,11 @@ async def handle_user_message(
                     model=openai_model,
                 ),
             )
-            ctx.last_sql = result.sql_ddl
+            ctx.last_sql = sql_result.sql_ddl
             await message.reply(
                 content="Here is the SQL DDL:",
                 file=discord.File(
-                    fp=io.BytesIO((result.sql_ddl + "\n").encode("utf-8")),
+                    fp=io.BytesIO((sql_result.sql_ddl + "\n").encode("utf-8")),
                     filename="schema.sql",
                 ),
             )
@@ -265,6 +438,44 @@ async def handle_user_message(
         except Exception:
             LOG.exception("SQL generation failed")
             await message.reply("SQL generation failed (unexpected error).")
+        return
+
+    if intent == "generate_all_inserts":
+        if not ctx.last_sql:
+            await message.reply("Generate SQL first (reply with `generate SQL`).")
+            return
+        if not ctx.csv_bytes:
+            await message.reply(
+                "I can generate inserts for *every* CSV row, but I need the original CSV file uploaded in this channel. "
+                "If I was restarted, I lose the cached file bytes — please re-upload the CSV here and then say `generate all inserts` again."
+            )
+            return
+
+        await message.reply("Generating INSERT statements for ALL CSV rows (this can take a while)…")
+
+        try:
+            generated = await loop.run_in_executor(
+                None,
+                lambda: generate_all_inserts_from_csv(
+                    sql_ddl=ctx.last_sql or "",
+                    csv_bytes=ctx.csv_bytes or b"",
+                    max_workers=8,
+                ),
+            )
+
+            await message.reply(
+                content=(
+                    "Generated inserts for the full CSV. Download `inserts.sql.gz` and decompress it. "
+                    "On Windows PowerShell: `gzip -d inserts.sql.gz` (or use 7-Zip)."
+                ),
+                file=discord.File(fp=io.BytesIO(generated.gzip_bytes), filename="inserts.sql.gz"),
+            )
+
+        except ValueError as exc:
+            await message.reply(f"Full INSERT generation failed: {exc}")
+        except Exception:
+            LOG.exception("Full INSERT generation failed")
+            await message.reply("Full INSERT generation failed (unexpected error).")
         return
 
     if intent == "generate_inserts":
@@ -276,7 +487,7 @@ async def handle_user_message(
         await message.reply(f"Generating INSERT statements (<= {max_rows} total rows)…")
 
         try:
-            result: InsertsResult = await loop.run_in_executor(
+            inserts_result: InsertsResult = await loop.run_in_executor(
                 None,
                 lambda: generate_insert_statements(
                     approved_sql_ddl=ctx.last_sql or "",
@@ -286,7 +497,7 @@ async def handle_user_message(
                 ),
             )
 
-            inserts_sql = (result.sql_inserts or "").strip()
+            inserts_sql = (inserts_result.sql_inserts or "").strip()
             if not inserts_sql:
                 await message.reply("No INSERT statements were produced.")
                 return
@@ -327,7 +538,7 @@ async def handle_user_message(
         )
 
         try:
-            result: InsertGeneratorScriptResult = await loop.run_in_executor(
+            script_result: InsertGeneratorScriptResult = await loop.run_in_executor(
                 None,
                 lambda: generate_insert_generator_script(
                     approved_sql_ddl=ctx.last_sql or "",
@@ -336,7 +547,7 @@ async def handle_user_message(
                 ),
             )
 
-            script = (result.python_script or "").strip()
+            script = (script_result.python_script or "").strip()
             if not script:
                 await message.reply("No generator script was produced.")
                 return
@@ -373,7 +584,7 @@ async def handle_user_message(
 
         try:
             prompt_block = preview_to_prompt_block(ctx.csv_preview)
-            result: CsvToDbLoaderScriptResult = await loop.run_in_executor(
+            loader_result: CsvToDbLoaderScriptResult = await loop.run_in_executor(
                 None,
                 lambda: generate_csv_to_db_loader_script(
                     approved_sql_ddl=ctx.last_sql or "",
@@ -383,7 +594,7 @@ async def handle_user_message(
                 ),
             )
 
-            script = (result.python_script or "").strip()
+            script = (loader_result.python_script or "").strip()
             if not script:
                 await message.reply("No loader script was produced.")
                 return
@@ -433,6 +644,8 @@ async def handle_csv_upload(
 
     try:
         data = await attachment.read()
+        ctx.csv_bytes = data
+        ctx.csv_filename = attachment.filename
         preview = parse_csv_preview(data=data, max_preview_rows=csv_preview_rows)
         ctx.csv_preview = preview
 
@@ -476,7 +689,7 @@ async def handle_csv_upload(
 
             loop = asyncio.get_running_loop()
 
-        result: MermaidResult = await loop.run_in_executor(
+        erd_result: MermaidResult = await loop.run_in_executor(
             None,
             lambda: generate_mermaid_er(
                 csv_preview_block=prompt_block,
@@ -485,16 +698,16 @@ async def handle_csv_upload(
             ),
         )
 
-        ctx.last_mermaid = result.mermaid_er
+        ctx.last_mermaid = erd_result.mermaid_er
 
         files: list[discord.File] = [
             discord.File(
-                fp=io.BytesIO((result.mermaid_er + "\n").encode("utf-8")),
+                fp=io.BytesIO((erd_result.mermaid_er + "\n").encode("utf-8")),
                 filename="schema.mmd",
             )
         ]
 
-        png = await _try_render_mermaid_png(result.mermaid_er)
+        png = await _try_render_mermaid_png(erd_result.mermaid_er)
         if png:
             files.append(discord.File(fp=io.BytesIO(png), filename="erd.png"))
 
