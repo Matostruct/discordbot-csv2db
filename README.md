@@ -1,6 +1,8 @@
 # AI DB Normalizer - TechDemo: Continuous Delivery Integration
 
-![CI/CD Status](https://github.com/matostruct/discordbot-csv2db/actions/workflows/ci.yml/badge.svg)
+![CI/CD Status](https://img.shields.io/github/actions/workflow/status/matostruct/discordbot-csv2db/ci.yml?branch=main&label=CI%2FCD)
+[![Tests](https://img.shields.io/badge/tests-98%20passing-brightgreen)](tests/)
+[![Coverage](https://img.shields.io/badge/coverage-37%25-green)](tests/)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue)](https://ghcr.io/matostruct/discordbot-csv2db)
 
 ## Table of Contents
@@ -186,6 +188,9 @@ This reads environment variables from your local `.env` file or shell environmen
 
 This project implements comprehensive automated testing:
 
+[![Tests](https://img.shields.io/badge/tests-98%20passing-brightgreen)](tests/)
+[![Coverage](https://img.shields.io/badge/coverage-37%25-green)](https://github.com/matostruct/discordbot-csv2db)
+
 ### Run Tests Locally
 ```bash
 # Activate virtual environment first
@@ -199,8 +204,23 @@ pytest --cov=bot --cov-report=term-missing
 - **Unit Tests**: `tests/test_*.py` - Validate individual components
 - **Integration Tests**: `tests/test_integration.py` - Verify end-to-end workflows
 - **Intent Parsing Tests**: `tests/test_intent_parsing.py` - OpenAI interaction validation
+- **Handler Tests**: `tests/test_handlers.py` - Intent classification and diagram utilities
+- **Config Tests**: `tests/test_config.py` - Configuration loading and validation
+- **OpenAI Service Tests**: `tests/test_openai_service.py` - AI integration and error handling
 
-### Test Coverage
+### Test Coverage by Module
+| Module | Coverage | Tests |
+|--------|----------|-------|
+| `bot/config.py` | 100% | 5 |
+| `bot/context.py` | 100% | 3 |
+| `bot/services/csv_service.py` | 94% | 16 |
+| `bot/services/openai_service.py` | 96% | 12 |
+| `bot/services/image_service.py` | 88% | 3 |
+| `bot/handlers.py` | 28% | 27 |
+| `bot/main.py` | 39% | 1 |
+| `bot/services/insert_from_csv_service.py` | 10% | - |
+| **Overall** | **37%** | **98** |
+
 Tests are automatically executed in the CI pipeline on every push and pull request.
 
 ## Continuous Delivery Workflow
