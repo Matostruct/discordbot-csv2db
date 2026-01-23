@@ -105,6 +105,7 @@ OPENAI_MODEL=gpt-5.2
    - Embed Links
    - Manage Channels (for `/newchat`)
 4. Copy the generated URL and authorize in your server
+([Generate URL](https://discord.com/channels/1463980886658650259/1463980887459889387/1463999022506447031))
 
 ## Usage
 
