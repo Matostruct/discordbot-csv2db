@@ -3,32 +3,31 @@
 # Stage 1: Builder
 FROM python:3.11-slim as builder
 
-WORKDIR /app
+WORKDIR /build
 
-# Install dependencies
+# Install dependencies to a custom directory
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir --upgrade pip && \
-    python -m pip install --no-cache-dir --user -r requirements.txt
+    python -m pip install --no-cache-dir --target /install -r requirements.txt
 
 # Stage 2: Runtime
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH=/root/.local/bin:$PATH \
-    PYTHONPATH=/app
+    PYTHONPATH=/app:/install
 
 WORKDIR /app
 
-# Copy only necessary files from builder
-COPY --from=builder /root/.local /root/.local
+# Copy installed packages from builder
+COPY --from=builder /install /install
 
 # Copy application code
 COPY bot/ ./bot/
 
 # Create non-root user for security
 RUN useradd -m -u 1000 appuser && \
-    chown -R appuser:appuser /app
+    chown -R appuser:appuser /app /install
 
 USER appuser
 
