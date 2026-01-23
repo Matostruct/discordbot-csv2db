@@ -73,18 +73,20 @@ jobs:
             type=semver,pattern={{version}}
             type=sha
 
-      - name: Build Docker image (for scanning)
+      - name: Build and push to GHCR
         uses: docker/build-push-action@v6
         with:
           context: .
-          tags: ghcr.io/${{ github.repository_owner }}/discordbot-csv2db:scan
-          outputs: type=docker,dest=/tmp/image.tar
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:
-          input: /tmp/image.tar
+          image-ref: ghcr.io/matostruct/discordbot-csv2db:latest
           format: sarif
           output: trivy-results.sarif
           severity: CRITICAL,HIGH
@@ -95,16 +97,6 @@ jobs:
         with:
           sarif_file: trivy-results.sarif
           category: trivy
-
-      - name: Build and push to GHCR
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       - name: Update GHCR package README
         run: |
