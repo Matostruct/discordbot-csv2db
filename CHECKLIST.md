@@ -60,8 +60,8 @@ Dies dient der Vollständigkeit und wird in der Dokumentation sowie der Bewertun
 * [x] Nutzung von Docker oder ähnlicher Technologie
 * [x] Integration der Container in Build-/Deploy-Pipeline
 * [x] Container lokal reproduzierbar
-* [ ] Mehrstufige Builds oder Multi-Stage Dockerfiles
-* [ ] Sicherheitsüberprüfung der Images (z. B. Trivy, Snyk)
+* [x] Mehrstufige Builds oder Multi-Stage Dockerfiles
+* [x] Sicherheitsüberprüfung der Images (z. B. Trivy, Snyk)
 * [x] Container Registry mit Tagging-Strategie
 
 ### 10% Infrastruktur- und Konfigurationsmanagement
@@ -75,9 +75,9 @@ Dies dient der Vollständigkeit und wird in der Dokumentation sowie der Bewertun
 ### 10% Sicherheit
 * [x] Zugangsdaten sicher hinterlegt
 * [x] Automatisierte Sicherheitstests integriert (z. B. OWASP ZAP, npm audit)
-* [ ] Dependency-Scanning eingerichtet
+* [x] Dependency-Scanning eingerichtet
 * [x] Sicherheitsberichte in Pipeline eingebunden
-* [ ] Security-Gates definiert (Build stoppt bei kritischen Findings)
+* [x] Security-Gates definiert (Build stoppt bei kritischen Findings)
 
 ### Datenbanken (optional)
 * [ ] Automatisierte Migrationen
@@ -96,7 +96,7 @@ Hier soll sichtbar werden, wo Sie **eigene Interessen, Vertiefungen oder Spezial
 * [x] Erweiterung im Abgabegespräch vorführbar
 
 ### Abschluss und Dokumentation  
-* [ ] Projekt-Dokumentation vervollständigt
+* [x] Projekt-Dokumentation vervollständigt
 * [ ] Branching-Strategie dokumentieren: Definiere eine Branching-Strategie (z. B. GitFlow) und dokumentiere die Entscheidungsfindung.
-* [ ] Pipeline-Dokumentation: Erstelle eine vollständige technische Dokumentation deiner CI/CD-Pipeline, einschließlich aller verwendeten Tools, Skripte und Konfigurationen.
-* [ ] Build Pipeline spezifizieren: Stelle sicher, dass alle Schritte der CI/CD-Pipeline klar definiert sind, inklusive Test-, Build- und Deployment-Schritte.
+* [x] Pipeline-Dokumentation: Erstelle eine vollständige technische Dokumentation deiner CI/CD-Pipeline, einschließlich aller verwendeten Tools, Skripte und Konfigurationen.
+* [x] Build Pipeline spezifizieren: Stelle sicher, dass alle Schritte der CI/CD-Pipeline klar definiert sind, inklusive Test-, Build- und Deployment-Schritte.

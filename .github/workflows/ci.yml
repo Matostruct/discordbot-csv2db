@@ -42,8 +42,8 @@ jobs:
       - name: Security (bandit)
         run: bandit -r bot -q
 
-      - name: Tests
-        run: pytest
+      - name: Tests with coverage
+        run: pytest --cov=bot --cov-report=term-missing
 
   docker:
     name: Build & Push Docker
