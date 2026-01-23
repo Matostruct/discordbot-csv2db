@@ -125,8 +125,12 @@ def parse_table_defs(sql_ddl: str) -> dict[str, TableDef]:
 
             if upper.startswith("FOREIGN KEY"):
                 # FOREIGN KEY (col) REFERENCES other(col)
-                m2 = re.search(r"FOREIGN\s+KEY\s*\((?P<col>[A-Za-z_][A-Za-z0-9_]*)\)", s, re.IGNORECASE)
-                m3 = re.search(r"REFERENCES\s+(?P<table>[A-Za-z_][A-Za-z0-9_]*)\s*\(", s, re.IGNORECASE)
+                m2 = re.search(
+                    r"FOREIGN\s+KEY\s*\((?P<col>[A-Za-z_][A-Za-z0-9_]*)\)", s, re.IGNORECASE
+                )
+                m3 = re.search(
+                    r"REFERENCES\s+(?P<table>[A-Za-z_][A-Za-z0-9_]*)\s*\(", s, re.IGNORECASE
+                )
                 if m2 and m3:
                     fks[m2.group("col")] = m3.group("table")
                 continue
@@ -252,7 +256,9 @@ def _score_table_against_csv(t: TableDef, csv_fields_norm: dict[str, str]) -> in
     return score
 
 
-def generate_all_inserts_from_csv(*, sql_ddl: str, csv_bytes: bytes, max_workers: int = 4) -> GeneratedInserts:
+def generate_all_inserts_from_csv(
+    *, sql_ddl: str, csv_bytes: bytes, max_workers: int = 4
+) -> GeneratedInserts:
     """Best-effort: load ALL CSV rows into the normalized schema using heuristics.
 
     This is deterministic and runs locally (no model output tokens).
@@ -362,7 +368,9 @@ def generate_all_inserts_from_csv(*, sql_ddl: str, csv_bytes: bytes, max_workers
             # map PK from CSV if possible (e.g., show_id)
             pk_src = csv_fields_norm.get(_norm(pk_col))
             if pk_src:
-                out[pk_col] = _coerce_csv_value(row.get(pk_src), sql_type=primary_table.col_types.get(pk_col, ""))
+                out[pk_col] = _coerce_csv_value(
+                    row.get(pk_src), sql_type=primary_table.col_types.get(pk_col, "")
+                )
             else:
                 out[pk_col] = next_pk[primary_table.name]
                 next_pk[primary_table.name] += 1
@@ -386,7 +394,9 @@ def generate_all_inserts_from_csv(*, sql_ddl: str, csv_bytes: bytes, max_workers
 
             src = primary_csv_map.get(col)
             if src:
-                out[col] = _coerce_csv_value(row.get(src), sql_type=primary_table.col_types.get(col, ""))
+                out[col] = _coerce_csv_value(
+                    row.get(src), sql_type=primary_table.col_types.get(col, "")
+                )
 
             if col not in out or out[col] is None:
                 if col in primary_table.not_null:
@@ -424,7 +434,9 @@ def generate_all_inserts_from_csv(*, sql_ddl: str, csv_bytes: bytes, max_workers
     # Build inserts SQL.
     chunks: list[str] = []
 
-    def emit_multi_insert(table: str, cols: list[str], rows: list[dict[str, Any]], batch: int = 500) -> list[str]:
+    def emit_multi_insert(
+        table: str, cols: list[str], rows: list[dict[str, Any]], batch: int = 500
+    ) -> list[str]:
         if not rows:
             return []
         stmts: list[str] = []
@@ -432,9 +444,7 @@ def generate_all_inserts_from_csv(*, sql_ddl: str, csv_bytes: bytes, max_workers
             part = rows[i : i + batch]
             values_sql = []
             for r in part:
-                values_sql.append(
-                    "(" + ",".join(_sql_value(r.get(c)) for c in cols) + ")"
-                )
+                values_sql.append("(" + ",".join(_sql_value(r.get(c)) for c in cols) + ")")
             stmts.append(
                 f"INSERT INTO {table} ({', '.join(cols)}) VALUES\n" + ",\n".join(values_sql) + ";\n"
             )
@@ -454,9 +464,13 @@ def generate_all_inserts_from_csv(*, sql_ddl: str, csv_bytes: bytes, max_workers
         futures = []
         for table, cols, rows in dim_inserts:
             futures.append(ex.submit(emit_multi_insert, table, cols, rows))
-        futures.append(ex.submit(emit_multi_insert, primary_table.name, primary_table.columns, primary_rows))
+        futures.append(
+            ex.submit(emit_multi_insert, primary_table.name, primary_table.columns, primary_rows)
+        )
         for jt in junction_tables:
-            futures.append(ex.submit(emit_multi_insert, jt.name, jt.columns, junction_rows.get(jt.name, [])))
+            futures.append(
+                ex.submit(emit_multi_insert, jt.name, jt.columns, junction_rows.get(jt.name, []))
+            )
 
         for f in futures:
             for stmt in f.result():

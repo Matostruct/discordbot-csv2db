@@ -1,8 +1,9 @@
+"""Discord cog for chat session management."""
+
 from __future__ import annotations
 
-from datetime import datetime
-import io
 import logging
+from datetime import datetime
 
 import discord
 from discord import app_commands
@@ -10,8 +11,7 @@ from discord.ext import commands
 
 from bot.context import ChannelContext
 from bot.handlers import handle_csv_upload, handle_user_message
-from bot.services.csv_service import preview_to_prompt_block
-from bot.services.openai_service import generate_sql_ddl
+from bot.services.csv_service import parse_csv_preview
 
 LOG = logging.getLogger("ai-db-normalizer")
 
@@ -22,20 +22,51 @@ class ChatCog(commands.Cog):
         self._contexts: dict[int, ChannelContext] = {}
         self._settings = getattr(bot, "settings", None)
 
-    @app_commands.command(
-        name="ping", description="Health check: bot responds with pong."
-    )
-    async def ping(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_message("pong", ephemeral=True)
+    async def _recover_session(self, channel: discord.TextChannel, ctx: ChannelContext) -> None:
+        """Recover session state from channel history."""
+        try:
+            async for msg in channel.history(limit=100, oldest_first=False):
+                if msg.author != self.bot.user:
+                    for att in msg.attachments:
+                        if att.filename and att.filename.lower().endswith(".csv"):
+                            if ctx.csv_bytes is None:
+                                data = await att.read()
+                                ctx.csv_bytes = data
+                                ctx.csv_filename = att.filename
+                                ctx.csv_preview = parse_csv_preview(
+                                    data=data,
+                                    max_preview_rows=getattr(
+                                        self._settings, "csv_preview_rows", 20
+                                    ),
+                                )
+                                LOG.info("Recovered CSV: %s", att.filename)
+                            break
+                else:
+                    for att in msg.attachments:
+                        fname = att.filename or ""
+                        if fname == "schema.mmd" and ctx.last_mermaid is None:
+                            data = await att.read()
+                            ctx.last_mermaid = data.decode("utf-8").strip()
+                            LOG.info("Recovered Mermaid from schema.mmd")
+                        elif fname == "schema.sql" and ctx.last_sql is None:
+                            data = await att.read()
+                            ctx.last_sql = data.decode("utf-8").strip()
+                            LOG.info("Recovered SQL from schema.sql")
+
+                if ctx.csv_bytes and ctx.last_mermaid:
+                    break
+        except Exception:
+            LOG.exception("Session recovery failed")
 
     @app_commands.command(
-        name="newchat", description="Create a new chat channel for a CSV-to-schema session."
+        name="newchat",
+        description="Create a new channel for a CSV-to-schema session.",
     )
     async def newchat(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
         if guild is None:
             await interaction.response.send_message(
-                "This command only works in servers (not DMs).", ephemeral=True
+                "This command only works in servers.", ephemeral=True
             )
             return
 
@@ -44,70 +75,46 @@ class ChatCog(commands.Cog):
 
         channel = await guild.create_text_channel(
             name=channel_name,
-            topic="AI DB Normalizer session (upload a CSV)",
+            topic="AI DB Normalizer session",
         )
 
         self._contexts[channel.id] = ChannelContext()
 
         await channel.send(
-            "Upload a CSV in this channel to generate an ERD first (Mermaid). "
-            "If you like it, run `/gensql` to generate SQL."
+            "👋 **Welcome!** Upload a CSV file to start.\n\n"
+            "I'll generate an ERD, then you can refine it with natural language "
+            "before generating SQL and INSERT statements."
         )
-        await interaction.response.send_message(
-            f"Created {channel.mention}", ephemeral=True
-        )
+        await interaction.response.send_message(f"Created {channel.mention}", ephemeral=True)
 
     @app_commands.command(
-        name="gensql",
-        description="Generate SQL DDL for the last uploaded CSV (only after you approve the ERD).",
+        name="cleanup",
+        description="Delete all chat-* channels created by the bot.",
     )
-    async def gensql(self, interaction: discord.Interaction) -> None:
-        if not isinstance(interaction.channel, discord.TextChannel):
-            await interaction.response.send_message("Run this in a server text channel.", ephemeral=True)
-            return
-        if not interaction.channel.name.startswith("chat-"):
+    @app_commands.default_permissions(manage_channels=True)
+    async def cleanup(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None:
             await interaction.response.send_message(
-                "Run this inside a `chat-*` channel.",
-                ephemeral=True,
+                "This command only works in servers.", ephemeral=True
             )
             return
 
-        ctx = self._contexts.get(interaction.channel.id)
-        if not ctx or not ctx.csv_preview or not ctx.last_mermaid:
-            await interaction.response.send_message(
-                "Upload a CSV first so I can generate an ERD.",
-                ephemeral=True,
-            )
-            return
+        await interaction.response.defer(ephemeral=True)
 
-        await interaction.response.send_message("Generating SQL DDL…")
+        deleted = 0
+        for channel in guild.text_channels:
+            if channel.name.startswith("chat-"):
+                try:
+                    self._contexts.pop(channel.id, None)
+                    await channel.delete()
+                    deleted += 1
+                except discord.Forbidden:
+                    pass
+                except discord.HTTPException:
+                    pass
 
-        try:
-            prompt_block = preview_to_prompt_block(ctx.csv_preview)
-            loop = interaction.client.loop
-            result = await loop.run_in_executor(
-                None,
-                lambda: generate_sql_ddl(
-                    csv_preview_block=prompt_block,
-                    approved_mermaid_er=ctx.last_mermaid or "",
-                    user_requirements="Generate SQL DDL for the approved schema.",
-                    model=getattr(self._settings, "openai_model", "gpt-5.2"),
-                ),
-            )
-
-            ctx.last_sql = result.sql_ddl
-
-            sql_bytes = io.BytesIO((result.sql_ddl + "\n").encode("utf-8"))
-            await interaction.followup.send(
-                content="Here is the SQL DDL:",
-                file=discord.File(fp=sql_bytes, filename="schema.sql"),
-            )
-
-        except ValueError as exc:
-            await interaction.followup.send(f"SQL generation failed: {exc}")
-        except Exception:
-            LOG.exception("SQL generation failed")
-            await interaction.followup.send("SQL generation failed (unexpected error).")
+        await interaction.followup.send(f"Deleted {deleted} chat channel(s).", ephemeral=True)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -118,19 +125,24 @@ class ChatCog(commands.Cog):
         if not message.channel.name.startswith("chat-"):
             return
 
-        ctx = self._contexts.setdefault(message.channel.id, ChannelContext())
+        ctx = self._contexts.get(message.channel.id)
+        if ctx is None:
+            ctx = ChannelContext()
+            self._contexts[message.channel.id] = ctx
+            await self._recover_session(message.channel, ctx)
+
         if message.attachments:
             await handle_csv_upload(
                 message=message,
                 ctx=ctx,
                 csv_preview_rows=getattr(self._settings, "csv_preview_rows", 20),
-                openai_model=getattr(self._settings, "openai_model", "gpt-5.2"),
+                openai_model=getattr(self._settings, "openai_model", "gpt-4o"),
             )
         else:
             await handle_user_message(
                 message=message,
                 ctx=ctx,
-                openai_model=getattr(self._settings, "openai_model", "gpt-5.2"),
+                openai_model=getattr(self._settings, "openai_model", "gpt-4o"),
             )
 
 
