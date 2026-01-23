@@ -446,9 +446,12 @@ def generate_all_inserts_from_csv(
             values_sql = []
             for r in part:
                 values_sql.append("(" + ",".join(_sql_value(r.get(c)) for c in cols) + ")")
-            stmts.append(
-                f"INSERT INTO {table} ({', '.join(cols)}) VALUES\n" + ",\n".join(values_sql) + ";\n"
+            stmt = (
+                f"INSERT INTO {table} ({', '.join(cols)}) VALUES\n"  # nosec B608
+                + ",\n".join(values_sql)
+                + ";\n"
             )
+            stmts.append(stmt)
         return stmts
 
     # emit dimension tables

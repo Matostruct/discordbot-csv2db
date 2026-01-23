@@ -30,9 +30,9 @@ def _detect_dialect(text: str) -> csv.Dialect:
     sniffer = csv.Sniffer()
 
     try:
-        return sniffer.sniff(sample, delimiters=[",", ";", "\t", "|"])
+        return sniffer.sniff(sample, delimiters=[",", ";", "\t", "|"])  # type: ignore
     except csv.Error:
-        return csv.get_dialect("excel")
+        return csv.get_dialect("excel")  # type: ignore
 
 
 def _count_rows(text: str, dialect: csv.Dialect) -> int:

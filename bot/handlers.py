@@ -113,7 +113,7 @@ def _sanitize_mermaid_er(mermaid_er: str) -> str:
 
 async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
     """Render Mermaid diagram to PNG via external API, with caching."""
-    cache_key = hashlib.md5(mermaid_er.encode()).hexdigest()
+    cache_key = hashlib.md5(mermaid_er.encode(), usedforsecurity=False).hexdigest()
     if cache_key in _MERMAID_CACHE:
         return _MERMAID_CACHE[cache_key]
 
@@ -138,7 +138,7 @@ async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
                                 _MERMAID_CACHE[cache_key] = result
                                 return result
                 except Exception:
-                    pass
+                    LOG.debug("mermaid.ink render failed, trying fallback")
 
                 try:
                     async with session.post(
@@ -155,7 +155,7 @@ async def _try_render_mermaid_png(mermaid_er: str) -> bytes | None:
                                 _MERMAID_CACHE[cache_key] = result
                                 return result
                 except Exception:
-                    pass
+                    LOG.debug("kroki.io render failed")
     except Exception:
         LOG.info("Mermaid render failed", exc_info=True)
 
