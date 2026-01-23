@@ -82,6 +82,16 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Update GHCR package README
+        run: |
+          PACKAGE_NAME=$(echo ${{ env.IMAGE_NAME }} | cut -d'/' -f2)
+          gh api --method PUT \
+            /user/packages/container/${PACKAGE_NAME} \
+            -H "Accept: application/vnd.github+json" \
+            -f description="$(head -n 1 README.md)" || true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   release:
     name: Create Release
     runs-on: ubuntu-latest
