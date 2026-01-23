@@ -15,6 +15,8 @@ from bot.services.csv_service import parse_csv_preview
 
 LOG = logging.getLogger("ai-db-normalizer")
 
+CATEGORY_NAME = "aichats"
+
 
 class ChatCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -58,6 +60,25 @@ class ChatCog(commands.Cog):
         except Exception:
             LOG.exception("Session recovery failed")
 
+    async def _get_or_create_category(self, guild: discord.Guild) -> discord.CategoryChannel | None:
+        """Get or create the 'aichats' category."""
+        try:
+            # Look for existing category
+            for category in guild.categories:
+                if category.name.lower() == CATEGORY_NAME.lower():
+                    return category
+
+            # Create new category if it doesn't exist
+            LOG.info("Creating new category: %s", CATEGORY_NAME)
+            category = await guild.create_category(CATEGORY_NAME)
+            return category
+        except discord.Forbidden:
+            LOG.warning("No permission to create category")
+            return None
+        except discord.HTTPException as e:
+            LOG.error("Failed to create category: %s", e)
+            return None
+
     @app_commands.command(
         name="newchat",
         description="Create a new channel for a CSV-to-schema session.",
@@ -73,48 +94,65 @@ class ChatCog(commands.Cog):
         now = datetime.now()
         channel_name = f"chat-{now:%Y-%m-%d-%H-%M}"
 
-        channel = await guild.create_text_channel(
-            name=channel_name,
-            topic="AI DB Normalizer session",
-        )
+        # Get or create the category
+        category = await self._get_or_create_category(guild)
 
-        self._contexts[channel.id] = ChannelContext()
+        try:
+            # Create channel in the category
+            channel = await guild.create_text_channel(
+                name=channel_name,
+                topic="AI DB Normalizer session",
+                category=category,
+            )
 
-        await channel.send(
-            "👋 **Welcome!** Upload a CSV file to start.\n\n"
-            "I'll generate an ERD, then you can refine it with natural language "
-            "before generating SQL and INSERT statements."
-        )
-        await interaction.response.send_message(f"Created {channel.mention}", ephemeral=True)
+            self._contexts[channel.id] = ChannelContext()
+
+            await channel.send(
+                "👋 **Welcome!** Upload a CSV file to start.\n\n"
+                "I'll generate an ERD, then you can refine it with natural language "
+                "before generating SQL and INSERT statements."
+            )
+            await interaction.response.send_message(f"Created {channel.mention}", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                "❌ No permission to create channels.", ephemeral=True
+            )
+        except discord.HTTPException as e:
+            await interaction.response.send_message(
+                f"❌ Failed to create channel: {e}", ephemeral=True
+            )
 
     @app_commands.command(
         name="cleanup",
-        description="Delete all chat-* channels created by the bot.",
+        description="Delete the current chat channel.",
     )
-    @app_commands.default_permissions(manage_channels=True)
     async def cleanup(self, interaction: discord.Interaction) -> None:
-        guild = interaction.guild
-        if guild is None:
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel):
             await interaction.response.send_message(
-                "This command only works in servers.", ephemeral=True
+                "This command only works in text channels.", ephemeral=True
+            )
+            return
+
+        # Only allow deletion of chat-* channels
+        if not channel.name.startswith("chat-"):
+            await interaction.response.send_message(
+                "This command only works in chat-* channels.", ephemeral=True
             )
             return
 
         await interaction.response.defer(ephemeral=True)
 
-        deleted = 0
-        for channel in guild.text_channels:
-            if channel.name.startswith("chat-"):
-                try:
-                    self._contexts.pop(channel.id, None)
-                    await channel.delete()
-                    deleted += 1
-                except discord.Forbidden:
-                    pass
-                except discord.HTTPException:
-                    pass
-
-        await interaction.followup.send(f"Deleted {deleted} chat channel(s).", ephemeral=True)
+        try:
+            self._contexts.pop(channel.id, None)
+            await channel.delete()
+            await interaction.followup.send(f"Deleted channel: {channel.name}", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "❌ No permission to delete this channel.", ephemeral=True
+            )
+        except discord.HTTPException as e:
+            await interaction.followup.send(f"❌ Failed to delete channel: {e}", ephemeral=True)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
