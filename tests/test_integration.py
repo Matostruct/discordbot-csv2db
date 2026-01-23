@@ -34,7 +34,10 @@ class TestCsvToContextIntegration:
 
     def test_csv_preview_to_prompt_block_integration(self) -> None:
         """Test that CSV preview generates valid prompt block."""
-        csv_data = b"product_id,product_name,price,category\n1,Widget,9.99,Electronics\n2,Gadget,19.99,Electronics\n"
+        csv_data = (
+            b"product_id,product_name,price,category\n"
+            b"1,Widget,9.99,Electronics\n2,Gadget,19.99,Electronics\n"
+        )
 
         preview = parse_csv_preview(data=csv_data, max_preview_rows=10)
         prompt_block = preview_to_prompt_block(preview)

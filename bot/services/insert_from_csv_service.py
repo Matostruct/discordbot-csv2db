@@ -78,7 +78,8 @@ def _split_sql_items(inner: str) -> list[str]:
 
 
 _CREATE_TABLE_RE = re.compile(
-    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\((?P<body>[\s\S]*?)\)\s*;",
+    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\((?P<body>[\s\S]*?)\)\s*;",
     re.IGNORECASE,
 )
 

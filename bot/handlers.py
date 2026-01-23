@@ -286,7 +286,8 @@ async def handle_user_message(
             await message.reply(
                 content=(
                     "✅ SQL DDL generated!\n\n"
-                    '**Next:** Say "generate inserts" to create INSERT statements for all your CSV data.'
+                    '**Next:** Say "generate inserts" to create INSERT '
+                    "statements for all your CSV data."
                 ),
                 file=discord.File(
                     fp=io.BytesIO((sql_result.sql_ddl + "\n").encode("utf-8")),

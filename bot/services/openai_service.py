@@ -102,7 +102,8 @@ def generate_sql_ddl(
     requirements = user_requirements.strip() or "(none)"
     prompt = (
         "You are a database designer.\n"
-        "Given a CSV preview, requirements, and an approved Mermaid ER diagram, produce SQL DDL.\n\n"
+        "Given a CSV preview, requirements, and an approved Mermaid ER diagram, "
+        "produce SQL DDL.\n\n"
         "Return EXACTLY ONE code block tagged sql and nothing else.\n\n"
         "Rules:\n"
         "- Do NOT include INSERT statements.\n"
