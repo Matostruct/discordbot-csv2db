@@ -10,6 +10,7 @@ on:
 permissions:
   contents: write
   packages: write
+  security-events: write
 
 env:
   REGISTRY: ghcr.io
@@ -72,7 +73,29 @@ jobs:
             type=semver,pattern={{version}}
             type=sha
 
-      - name: Build and push
+      - name: Build Docker image (for scanning)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:scan
+          outputs: type=docker,dest=/tmp/image.tar
+          cache-from: type=gha
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          input: /tmp/image.tar
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+
+      - name: Build and push to GHCR
         uses: docker/build-push-action@v6
         with:
           context: .
