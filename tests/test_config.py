@@ -1,8 +1,8 @@
 """Tests for bot configuration loading."""
 
-import os
-import pytest
 from unittest.mock import patch
+
+import pytest
 
 from bot.config import Settings, load_settings
 
@@ -29,7 +29,7 @@ def test_load_settings_missing_discord_token(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
     monkeypatch.delenv("CSV_PREVIEW_ROWS", raising=False)
-    
+
     # Mock load_dotenv to prevent loading from .env file
     with patch("bot.config.load_dotenv"):
         with pytest.raises(ValueError, match="DISCORD_TOKEN is required"):
@@ -42,11 +42,11 @@ def test_load_settings_defaults(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
     monkeypatch.delenv("CSV_PREVIEW_ROWS", raising=False)
-    
+
     # Mock load_dotenv to prevent loading from .env file
     with patch("bot.config.load_dotenv"):
         settings = load_settings()
-        
+
         assert settings.discord_token == "test-token"
         assert settings.openai_api_key == ""  # Optional, defaults to empty
         assert settings.openai_model == "gpt-5.2"  # Default model

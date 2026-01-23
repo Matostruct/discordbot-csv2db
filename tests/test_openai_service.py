@@ -1,15 +1,16 @@
 """Tests for OpenAI service functions."""
 
-import pytest
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from bot.services.openai_service import (
-    generate_mermaid_er,
-    generate_sql_ddl,
-    extract_code_block,
-    _get_client,
     MermaidResult,
     SqlResult,
+    _get_client,
+    extract_code_block,
+    generate_mermaid_er,
+    generate_sql_ddl,
 )
 
 
@@ -73,8 +74,15 @@ Done!
 """
     mock_client.responses.create.return_value = mock_response
 
-    with patch("bot.services.openai_service._get_client", return_value=(mock_client, "gpt-4o")):
-        result = generate_sql_ddl(csv_preview_block=csv_preview, approved_mermaid_er=mermaid, user_requirements=requirements)
+    with patch(
+        "bot.services.openai_service._get_client",
+        return_value=(mock_client, "gpt-4o"),
+    ):
+        result = generate_sql_ddl(
+            csv_preview_block=csv_preview,
+            approved_mermaid_er=mermaid,
+            user_requirements=requirements,
+        )
 
     assert isinstance(result, SqlResult)
     assert "CREATE TABLE" in result.sql_ddl
@@ -99,9 +107,16 @@ def test_generate_sql_ddl_missing_code_block():
     mock_response.output_text = "No code block here!"
     mock_client.responses.create.return_value = mock_response
 
-    with patch("bot.services.openai_service._get_client", return_value=(mock_client, "gpt-4o")):
+    with patch(
+        "bot.services.openai_service._get_client",
+        return_value=(mock_client, "gpt-4o"),
+    ):
         with pytest.raises(ValueError, match="Missing"):
-            generate_sql_ddl(csv_preview_block=csv_preview, approved_mermaid_er=mermaid, user_requirements="test")
+            generate_sql_ddl(
+                csv_preview_block=csv_preview,
+                approved_mermaid_er=mermaid,
+                user_requirements="test",
+            )
 
 
 def test_extract_code_block_mermaid():
@@ -140,7 +155,7 @@ def test_extract_code_block_case_insensitive():
 def test_extract_code_block_empty_lang():
     """Test that empty lang raises ValueError."""
     text = "```python\nprint('hello')\n```"
-    
+
     with pytest.raises(ValueError, match="lang is required"):
         extract_code_block(text, lang="")
 
@@ -156,7 +171,7 @@ def test_extract_code_block_not_found():
 def test_get_client_no_api_key(monkeypatch):
     """Test that missing API key raises ValueError."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    
+
     with pytest.raises(ValueError, match="OPENAI_API_KEY is required"):
         _get_client()
 
@@ -165,7 +180,7 @@ def test_get_client_with_api_key(monkeypatch):
     """Test getting client with valid API key."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
     monkeypatch.setenv("OPENAI_MODEL", "gpt-4")
-    
+
     with patch("bot.services.openai_service.OpenAI"):
         client, model = _get_client()
         assert model == "gpt-4"
@@ -174,7 +189,7 @@ def test_get_client_with_api_key(monkeypatch):
 def test_get_client_with_provided_api_key(monkeypatch):
     """Test getting client with explicitly provided API key."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    
+
     with patch("bot.services.openai_service.OpenAI"):
         client, model = _get_client(api_key="sk-provided-key")
         assert model == "gpt-4o"  # Default model

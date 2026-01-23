@@ -1,12 +1,11 @@
 from bot.services.csv_service import (
-    parse_csv_preview,
-    preview_to_prompt_block,
     _decode_csv_bytes,
     _detect_dialect,
-    _looks_like_header,
     _dtype_to_simple,
+    _looks_like_header,
+    parse_csv_preview,
+    preview_to_prompt_block,
 )
-import csv
 
 
 def test_parse_csv_preview_comma() -> None:
@@ -44,7 +43,7 @@ def test_decode_csv_bytes_utf8() -> None:
     """Test UTF-8 decoding."""
     text = "name,city\nAlice,NYC"
     data = text.encode("utf-8")
-    
+
     result = _decode_csv_bytes(data)
     assert result == text
 
@@ -53,7 +52,7 @@ def test_decode_csv_bytes_cp1252() -> None:
     """Test CP1252 decoding with special characters."""
     text = "name\nJörg"
     data = text.encode("cp1252")
-    
+
     result = _decode_csv_bytes(data)
     # UTF-8 decoder should succeed for cp1252 encoded data
     # or fall back to replacing errors
@@ -63,7 +62,7 @@ def test_decode_csv_bytes_cp1252() -> None:
 def test_detect_dialect_comma() -> None:
     """Test comma dialect detection."""
     text = "a,b,c\n1,2,3\n"
-    
+
     dialect = _detect_dialect(text)
     assert dialect.delimiter == ","
 
@@ -71,7 +70,7 @@ def test_detect_dialect_comma() -> None:
 def test_detect_dialect_semicolon() -> None:
     """Test semicolon dialect detection."""
     text = "a;b;c\n1;2;3\n"
-    
+
     dialect = _detect_dialect(text)
     assert dialect.delimiter == ";"
 
@@ -79,7 +78,7 @@ def test_detect_dialect_semicolon() -> None:
 def test_detect_dialect_tab() -> None:
     """Test tab dialect detection."""
     text = "a\tb\tc\n1\t2\t3\n"
-    
+
     dialect = _detect_dialect(text)
     assert dialect.delimiter == "\t"
 
@@ -88,7 +87,7 @@ def test_looks_like_header_true() -> None:
     """Test that string row is identified as header."""
     first_row = ["name", "age", "city"]
     second_row = ["Alice", "30", "NYC"]
-    
+
     assert _looks_like_header(first_row, second_row) is True
 
 
@@ -98,7 +97,7 @@ def test_looks_like_header_false() -> None:
     # So the function returns True (first_non_numeric >= second_non_numeric)
     first_row = ["1", "2", "3"]
     second_row = ["4", "5", "6"]
-    
+
     # Both are all numbers, so first_row non_numeric count (0) >= second_row (0)
     # This returns True - they look equally numeric
     assert _looks_like_header(first_row, second_row) is True
@@ -108,7 +107,7 @@ def test_looks_like_header_mixed() -> None:
     """Test header detection with mixed content."""
     first_row = ["id", "name", "age"]
     second_row = ["1", "Alice", "30"]
-    
+
     # More strings in first row -> looks like header
     assert _looks_like_header(first_row, second_row) is True
 
@@ -144,4 +143,3 @@ def test_dtype_to_simple_string() -> None:
     assert _dtype_to_simple("object") == "string"
     assert _dtype_to_simple("string") == "string"
     assert _dtype_to_simple("varchar") == "string"
-
