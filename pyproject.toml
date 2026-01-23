@@ -1,8 +1,15 @@
-[tool.black]
+[tool.ruff]
 line-length = 100
+target-version = "py313"
 
-target-version = ["py311"]
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "S", "UP"]
+ignore = ["S101"]  # Allow assert in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]  # Disable security checks in tests
 
 [tool.pytest.ini_options]
 addopts = "-q"
 asyncio_mode = "auto"
+pythonpath = ["."]

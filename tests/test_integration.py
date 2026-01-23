@@ -6,8 +6,8 @@ These tests verify that the components work together correctly.
 from __future__ import annotations
 
 from bot.context import ChannelContext
-from bot.services.csv_service import parse_csv_preview, preview_to_prompt_block
 from bot.handlers import classify_user_intent
+from bot.services.csv_service import parse_csv_preview, preview_to_prompt_block
 
 
 class TestCsvToContextIntegration:
@@ -147,7 +147,7 @@ class TestCsvEncodingIntegration:
 
     def test_utf8_csv(self) -> None:
         """Test UTF-8 encoded CSV."""
-        csv_data = "id,name,city\n1,Müller,Zürich\n2,García,Madrid\n".encode("utf-8")
+        csv_data = "id,name,city\n1,Müller,Zürich\n2,García,Madrid\n".encode()
         preview = parse_csv_preview(data=csv_data, max_preview_rows=10)
         assert preview.columns == ["id", "name", "city"]
         assert preview.row_count == 2

@@ -15,7 +15,7 @@ def test_parse_csv_preview_comma() -> None:
 
 def test_parse_csv_preview_semicolon() -> None:
     # Common on German/European Excel exports
-    data = "name;age;city\nAlice;30;NYC\nBob;25;LA\n".encode("utf-8")
+    data = b"name;age;city\nAlice;30;NYC\nBob;25;LA\n"
     preview = parse_csv_preview(data=data, max_preview_rows=10)
 
     assert preview.columns == ["name", "age", "city"]
